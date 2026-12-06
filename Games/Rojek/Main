@@ -45,6 +45,9 @@ local env = {
         parcel = false,
       },
     },
+    player = {
+      Id = player.UserId,
+    },
     character = {
       status = "Idle",
       model = characterModel,
@@ -109,7 +112,7 @@ print(table.unpack(getgenv().client_env.controllers))
 local function GetState(stateName)
   if typeof(stateName) ~= "string" then return nil end
 
-  return env.States[stateName:lower()]
+  return env.states[stateName:lower()]
 end
 
 local function TeleportCharacter(pos, offset)
@@ -118,7 +121,7 @@ local function TeleportCharacter(pos, offset)
   if charState and charState.Status == "Idle" then
     charState.Status = "Teleporting"
     if charState.model and charState.model.PrimaryPart then
-      charState.model.PrimaryPart.CFrame = CFrame.new(pos) * CFrame.new(offset or vector3.zero)
+      charState.model.PrimaryPart.CFrame = CFrame.new(pos) * CFrame.new(offset or Vector3.zero)
       wait()
     end
   end
@@ -127,6 +130,10 @@ end
 
 local function RedeemAllCodes()
 
+end
+
+local function SpawnVehicle()
+  return storage.Remotes.PlayerAction:InvokeServer("SpawnMotor")
 end
 
 local function ToggleFarm(farmType)
@@ -138,21 +145,24 @@ local function ToggleFarm(farmType)
 end
 
 local function InitUI()
+  -- Vehicle --
+  local spawn = vehicleTab:CreateGroupbox({Name = "Spawn Vehicle", Side = "Left"})
+  spawn:CreateButton({Name = "Spawn In Front", Callback = function() SpawnVehicle() end})
 
   -- Rewards --
   local parcel = rewardsTab:CreateGroupbox({Name = "Auto Claim Parcel", Side = "Left"})
   parcel:CreateStatus({Name = "Parcel Status: Hasn't spawn yet", Style = "Dot", Tone = "Error"})
-  parcel:CreateToggle({Name = "Auto Claim", Desc = "Disabled", CurrentValue = false, Callback = function ToggleFarm("Parcel") end})
+  parcel:CreateToggle({Name = "Auto Claim", Desc = "Disabled", CurrentValue = false, Callback = function() ToggleFarm("Parcel") end})
 
   local daily = rewardsTab:CreateGroupbox({Name = "Daily Rewards", Side = "Right"})
   daily:CreateStatus({Name = "Next Claim: 00:00:00", Style = "Dot", Tone = "Error"})
-  daily:CreateToggle({Name = "Auto Claim", Desc = "Disabled", CurrentValue = false, Callback = function ToggleFarm("Daily") end})
+  daily:CreateToggle({Name = "Auto Claim", Desc = "Disabled", CurrentValue = false, Callback = function() ToggleFarm("Daily") end})
 
   local codes = rewardsTab:CreateGroupbox({Name = "Redeem Codes", Side = "Left"})
-  codes:CreateButtom({Name = "Redeem All Codes", Callback = function RedeemAllCodes() end})
+  codes:CreateButtom({Name = "Redeem All Codes", Callback = function() RedeemAllCodes() end})
 
   local quest = rewardsTab:CreateGroupbox({Name = "Auto Claim Quest", Side = "Right"})
-  quest:CreateToggle({Name = "Auto Claim", Desc = "Disabled", CurrentValue = false, Callback = function ToggleFarm("Quest") end})
+  quest:CreateToggle({Name = "Auto Claim", Desc = "Disabled", CurrentValue = false, Callback = function() ToggleFarm("Quest") end})
 
 
 
