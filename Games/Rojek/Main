@@ -1,0 +1,168 @@
+print("V1")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CollectionService = game:GetService("CollectionService")
+local RunService = game:GetService("RunService")
+
+local Airflow = loadstring(game:HttpGet("https://raw.githubusercontent.com/bobloscript/Robly_Airflow/refs/heads/main/Source.luau"))()
+getgenv().__Airflow = Airflow
+
+local player = Players.LocalPlayer
+local client = player.PlayerScripts:WaitForChild("RojekClient")
+local storage = ReplicatedStorage:WaitForChild("Rojek")
+
+local characterModel = player.Character or player.CharacterAdded:Wait()
+
+local env = {
+  states = {
+    auto_farm = {
+      settings = {
+        farm_type = "Rojek",
+      },
+      status = "None",
+      toggle = false,
+    },
+    customer_order = {
+      settings = {
+        golden_only = false,
+        min_cash = 0,
+        max_cash = 9e9,
+      },
+      name = "",
+      cash = 0,
+      isgolden = false,
+      position = Vector3.new(0, 0, 0),
+    },
+    vehicle = {
+      status = "None",
+      current_type = "Motorcycle",
+      model = nil,
+    },
+    rewards = {
+      status = "Updating",
+      auto_toggles = {
+        claim = false,
+        parcel = false,
+      },
+    },
+    character = {
+      status = "Idle",
+      model = characterModel,
+      last_pos = characterModel and characterModel.PrimaryPart and characterModel.PrimaryPart.Position or Vector3.new(0, 0, 0),
+    },
+    phone = {
+      status = "Closed",
+      auto_toggles = {
+        order = false,
+      },
+    },
+  },
+  redeem_codes = {"OJOLSUKSES"},
+  controllers = {},
+}
+
+local Window = Airflow:CreateWindow({
+	Name = "Simulator Rojek",
+	LoadingSubtitle = "Renzy Hub",
+	Icon = "rbxassetid://74093118428711",
+	ToggleUIKeybind = "RightShift",
+	Backdrop = {Weather = "Snow", Tint = 0.45},
+	AdaptiveSize = true,
+    KeepOnScreen = true,
+	UIScale = 1,
+    MaxNotifications = 1,
+	Density = "Default",
+	Size = UDim2.fromOffset(700, 430),
+	ConfigurationSaving = {Enabled = true, FolderName = "RenzyHubRojek"},
+    Disclaimer = {
+        Title = "Before you start",
+        Text = "Use at your own risk. We are not responsible for bans.",
+        Id = "risk-v1",
+        RememberText = "Don't show again",
+    },
+    Profile = true,
+    Search = true,
+})
+env.window = Window
+getgenv().client_env = env
+
+local farmTab = Window:CreateTab({Name = "Farm", Icon = "cash"})
+local rewardsTab = Window:CreateTab({Name = "Rewards", Icon = "gift"})
+local vehicleTab = Window:CreateTab({Name = "Vehicle", Icon = "car"})
+local rorexTab = Window:CreateTab({Name = "Rorex", Icon = "trending-up"})
+local teleportTab = Window:CreateTab({Name = "Teleport", Icon = "map-pin"})
+local crewTab = Window:CreateTab({Name = "Crew", Icon = "persons"})
+local charTab = Window:CreateTab({Name = "Player", Icon = "person"})
+local miscTab = Window:CreateTab({Name = "Misc", Icon = "circleplus"})
+local visualTab = Window:CreateTab({Name = "Visual", Icon = "eye"})
+local panicTab = Window:CreateTab({Name = "Panic", Icon = "shield-alert"})
+local settingsTab = Window:CreateTab({Name = "Settings", Icon = "settings"})
+
+for _, module in pairs(client:GetChildren()) do
+  if module:IsA("ModuleScript") then
+    env.controllers[module.Name] = require(module)
+  end
+end
+
+print(table.unpack(getgenv().client_env.controllers))
+
+local function GetState(stateName)
+  if typeof(stateName) ~= "string" then return nil end
+
+  return env.States[stateName:lower()]
+end
+
+local function TeleportCharacter(pos, offset)
+  if not pos then return end
+  local charState = GetState("character")
+  if charState and charState.Status == "Idle" then
+    charState.Status = "Teleporting"
+    if charState.model and charState.model.PrimaryPart then
+      charState.model.PrimaryPart.CFrame = CFrame.new(pos) * CFrame.new(offset or vector3.zero)
+      wait()
+    end
+  end
+  charState.Status = "Idle"
+end
+
+local function RedeemAllCodes()
+
+end
+
+local function ToggleFarm(farmType)
+  if farmType == "Rojek" then
+    
+  elseif farmType == "Parcel" then
+    
+  end
+end
+
+local function InitUI()
+
+  -- Rewards --
+  local parcel = rewardsTab:CreateGroupbox({Name = "Auto Claim Parcel", Side = "Left"})
+  parcel:CreateStatus({Name = "Parcel Status: Hasn't spawn yet", Style = "Dot", Tone = "Error"})
+  parcel:CreateToggle({Name = "Auto Claim", Desc = "Disabled", CurrentValue = false, Callback = function ToggleFarm("Parcel") end})
+
+  local daily = rewardsTab:CreateGroupbox({Name = "Daily Rewards", Side = "Right"})
+  daily:CreateStatus({Name = "Next Claim: 00:00:00", Style = "Dot", Tone = "Error"})
+  daily:CreateToggle({Name = "Auto Claim", Desc = "Disabled", CurrentValue = false, Callback = function ToggleFarm("Daily") end})
+
+  local codes = rewardsTab:CreateGroupbox({Name = "Redeem Codes", Side = "Left"})
+  codes:CreateButtom({Name = "Redeem All Codes", Callback = function RedeemAllCodes() end})
+
+  local quest = rewardsTab:CreateGroupbox({Name = "Auto Claim Quest", Side = "Right"})
+  quest:CreateToggle({Name = "Auto Claim", Desc = "Disabled", CurrentValue = false, Callback = function ToggleFarm("Quest") end})
+
+
+
+
+
+
+end
+
+InitUI()
+
+
+
+
