@@ -1,3 +1,9 @@
+--[[ 
+TODO: 
+	- Implement slow and fast auto-farm
+	- update UI
+]]
+
 print("V1")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -7,7 +13,40 @@ local RunService = game:GetService("RunService")
 local Airflow = loadstring(game:HttpGet("https://raw.githubusercontent.com/bobloscript/Robly_Airflow/refs/heads/main/Source.luau"))()
 getgenv().__Airflow = Airflow
 
---SIMPLE MAID CLASS
+-- SIGNAL SYSTEM
+local Signal = {}
+Signal.__index = Signal
+
+function Signal.new()
+	return setmetatable({ _listeners = {} }, Signal)
+end
+
+function Signal:Connect(fn)
+	local id = {}
+	self._listeners[id] = fn
+	return {
+		Disconnect = function()
+			self._listeners[id] = nil
+		end
+	}
+end
+
+function Signal:Once(fn)
+	local connection
+	connection = self:Connect(function(...)
+		connection:Disconnect()
+		fn(...)
+	end)
+	return connection
+end
+
+function Signal:Fire(...)
+	for _, fn in pairs(self._listeners) do
+		task.spawn(fn, ...)
+	end
+end
+
+-- MAID CLASS
 local Maid = {}
 Maid.__index = Maid
 
@@ -17,7 +56,7 @@ end
 
 function Maid:GiveTask(task, key)
 	if key then
-		self:CleanTask(key) -- Bersihkan task lama jika key sama ditimpa
+		self:CleanTask(key)
 		self._tasks[key] = task
 		return key
 	end
@@ -55,9 +94,14 @@ local storage = ReplicatedStorage:WaitForChild("Rojek")
 local characterModel = player.Character or player.CharacterAdded:Wait()
 
 local env = {
-	maid = Maid.new(), -- Maid utama untuk seluruh script
+	ui = {},
+	signals = {
+		OnStateChanged = Signal.new(),
+		StateSync = Signal.new()
+	},
+	maid = Maid.new(),
 	constants = {
-		max_travelSpeed = 100, -- max 100 stud per second
+		max_travelSpeed = 100,
 		state_update = 1,
 	},
 	states = {
@@ -66,17 +110,19 @@ local env = {
 				farm_type = "AutoDrive",
 			},
 			status = "None",
+			mode = "Slow",
 			toggle = false,
 		},
 		customer_order = {
-			settings = {
-				golden_only = false,
-				min_cash = 0,
-				max_cash = 9e9,
+			config = {
+				premium_only = false,
+				min_reward = 30000,
+				max_pickup_distance = 10000,
+				max_delivery_distance = 100000,
+				min_delivery_distance = 0,
 			},
-			name = "",
-			cash = 0,
-			isgolden = false,
+			current_order = nil,
+			job_state = nil,
 			position = Vector3.new(0, 0, 0),
 		},
 		vehicle = {
@@ -94,6 +140,10 @@ local env = {
 		player = {
 			Id = player.UserId,
 		},
+		teleport = {
+			picked = "None",
+			list = {"Base", "Kos", "Business Plot"},
+		},
 		character = {
 			status = "Idle",
 			model = characterModel,
@@ -110,11 +160,11 @@ local env = {
 	controllers = {},
 }
 
--- Perbarui referensi model karakter otomatis saat respawn menggunakan Maid
 env.maid:GiveTask(player.CharacterAdded:Connect(function(newChar)
 	newChar:WaitForChild("HumanoidRootPart")
 	env.states.character.model = newChar
 	env.states.character.status = "Idle"
+	env.signals.OnStateChanged:Fire("character", env.states.character)
 end), "CharacterRespawn")
 
 local Window = Airflow:CreateWindow({
@@ -142,19 +192,18 @@ local Window = Airflow:CreateWindow({
 env.window = Window
 getgenv().client_env = env
 
--- Bersihkan semua task Maid jika UI ditutup/dihancurkan
 env.maid:GiveTask(Window.Gui.Destroying:Connect(function()
 	env.maid:DoCleaning()
 end), "WindowDestroy")
 
-local farmTab = Window:CreateTab({Name = "Farm", Icon = "cash"})
+local farmTab = Window:CreateTab({Name = "Farm", Icon = "farm"})
 local rewardsTab = Window:CreateTab({Name = "Rewards", Icon = "gift"})
 local vehicleTab = Window:CreateTab({Name = "Vehicle", Icon = "car"})
 local rorexTab = Window:CreateTab({Name = "Rorex", Icon = "trending-up"})
 local teleportTab = Window:CreateTab({Name = "Teleport", Icon = "map-pin"})
-local crewTab = Window:CreateTab({Name = "Crew", Icon = "persons"})
-local charTab = Window:CreateTab({Name = "Player", Icon = "person"})
-local miscTab = Window:CreateTab({Name = "Misc", Icon = "circleplus"})
+local crewTab = Window:CreateTab({Name = "Crew", Icon = "users"})
+local charTab = Window:CreateTab({Name = "Player", Icon = "user"})
+local miscTab = Window:CreateTab({Name = "Misc", Icon = "menu"})
 local visualTab = Window:CreateTab({Name = "Visual", Icon = "eye"})
 local panicTab = Window:CreateTab({Name = "Panic", Icon = "shield-alert"})
 local settingsTab = Window:CreateTab({Name = "Settings", Icon = "settings"})
@@ -165,12 +214,22 @@ for _, module in pairs(client:GetChildren()) do
 	end
 end
 
-local function GetState(stateName)
+function GetState(stateName)
 	if typeof(stateName) ~= "string" then return nil end
 	return env.states[stateName:lower()]
 end
 
-local function TeleportCharacter(pos, offset)
+function SetElement(name, value, tone)
+	local element = GetState("ui")[name]
+	if element then
+		element:Set(value)
+		if tone then
+			element:SetTone(tone)
+		end
+	end
+end
+
+function TeleportCharacter(pos, offset)
 	if not pos then return end
 	local charState = GetState("character")
 	if not charState or charState.status ~= "Idle" then return end
@@ -183,13 +242,11 @@ local function TeleportCharacter(pos, offset)
 	local dist = (primaryPart.Position - targetPos).Magnitude
 
 	if dist < 150 then
-		-- Teleport Instan (< 150 stud)
 		charState.status = "Teleporting"
 		primaryPart.CFrame = CFrame.new(targetPos)
 		task.wait()
 		charState.status = "Idle"
 	else
-		-- Travel Bertahap menggunakan CFrame PrimaryPart (>= 150 stud)
 		charState.status = "Traveling"
 		local speed = env.constants.max_travelSpeed
 
@@ -229,7 +286,7 @@ local function TeleportCharacter(pos, offset)
 	end
 end
 
-local function CancelTravel()
+function CancelTravel()
 	local charState = GetState("character")
 	env.maid:CleanTask("TravelLoop")
 	env.maid:CleanTask("TravelBodyVel")
@@ -238,27 +295,226 @@ local function CancelTravel()
 	end
 end
 
--- FEATURES
-local function RedeemAllCodes()
-	for _, v in ipairs(env.redeem_codes) do
-		local success, data = storage.Remotes.PlayerAction:InvokeServer("RedeemCode", {v})
+-- CORE FUNCTIONS
+
+function TeleportDestination()
+	local destination = GetState("teleport").picked
+	if GetState("character").status ~= "Idle" or GetState("teleport").db then 
 		Airflow:Notify({
-			Title = "Code Redeemed",
-			Content = "Tried code: " .. tostring(v),
-			Icon = "check",
-			Type = "Success",
-			Duration = 4,
+			Title = "Teleport Error",
+			Content = "Please wait before teleporting!",
+			Icon = "alert-triangle",
+			Type = "Error",
+			Duration = 1,
+		})
+		return 
+	end
+
+	if destination and destination ~= "None" then
+		GetState("character").status = "Teleporting"
+		GetState("teleport").db = true
+		if destination == "Base" then
+			storage.Remotes.PlayerAction:InvokeServer("SpawnAtBase", {Tutorial = false})
+		elseif destination == "Kos" then
+			storage.Remotes.PlayerAction:InvokeServer("KosExitRoom", {})
+		elseif destination == "Business Plot" then
+			storage.Remotes.PlayerAction:InvokeServer("SpawnAtPlot", {Tutorial = false})
+		end
+		task.wait()
+
+		task.delay(1, function()
+			GetState("teleport").db = false
+		end)
+
+		Airflow:Notify({
+			Title = "Teleport",
+			Content = "Teleport Finished",
+			Icon = "alert-circle",
+			Type = "Info",
+			Duration = 0.5,
+		})
+	else
+		Airflow:Notify({
+			Title = "Teleport Error",
+			Content = "Choose a Destination First!",
+			Icon = "alert-triangle",
+			Type = "Error",
+			Duration = 1,
 		})
 	end
 end
 
-local function SpawnVehicle()
-	return storage.Remotes.PlayerAction:InvokeServer("SpawnMotor")
+function RedeemAllCodes()
+	for _, v in ipairs(env.redeem_codes) do
+		local result = storage.Remotes.PlayerAction:InvokeServer("RedeemCode", {v})
+		
+		if result then
+			if result.Success then
+				Airflow:Notify({
+					Title = "Redeemed Successfully",
+					Content = result.Message,
+					Icon = "check",
+					Type = "Success",
+					Duration = 1,
+				})
+			else
+				Airflow:Notify({
+					Title = "Redeem Error",
+					Content = result.Message,
+					Icon = "alert-triangle",
+					Type = "Error",
+					Duration = 1,
+				})
+			end
+		else
+			Airflow:Notify({
+				Title = "Redeem Error",
+				Content = "No Result",
+				Icon = "alert-triangle",
+				Type = "Error",
+				Duration = 1,
+			})
+		end
+
+		task.wait(1)
+	end
 end
 
-local function ToggleFarm(farmType, state)
+function FindOwnMotor()
+	local vehicles = workspace:FindFirstChild("RojekRuntime")
+	if vehicles then
+		vehicles = vehicles:FindFirstChild("Vehicles")
+	end
+
+	if not vehicles then
+		return nil
+	end
+
+	for _, v19 in ipairs(vehicles:GetChildren()) do
+		if not v19:IsA("Model") or v19:GetAttribute("OwnerUserId") ~= player.UserId then
+			continue
+		end
+		return v19
+	end
+
+	return nil
+end
+
+function SpawnMotor()
+	return storage.Remotes.PlayerAction:InvokeServer("SpawnMotor", {})
+end
+
+function ResetMotor()
+	storage.Remotes.PlayerAction:InvokeServer("DismountMotor", {})
+	task.wait(3)
+	SpawnMotor()
+end
+
+function MountMotor()
+	local motor = FindOwnMotor()
+	if motor then
+		local prompt = motor:FindFirstChild("DriverSeat")
+		if prompt then
+			prompt = prompt:FindFirstChild("DrivePrompt")
+			if prompt then
+				fireproximityprompt(prompt)
+			end
+		end
+	end
+end
+
+function ToggleFarm(farmType, state)
 	if farmType == "Rojek" then
-		-- Logika Rojek
+		if state then
+			local finishedCycle = true
+			local isdriving = false
+			local timer = 0
+
+			local function cycle()
+					local success, _ = pcall(function()  
+						return storage.Remotes.PlayerAction:InvokeServer("SetOnline", {Online = true})
+					end)
+
+					if not success then
+						Airflow:Notify({
+							Title = "Farm Error",
+							Content = "Can't communicate with server.",
+							Icon = "alert-triangle",
+							Type = "Error",
+							Duration = 1,
+						})
+						wait(1)
+						cycleFinished = true
+						return
+					end
+
+					env.signals.StateSync:Once(function(data)
+						if data then
+							if data.JobState and data.JobState == "OfferPending" then
+								GetState("customer_order").current_order = data.CurrentOrder
+								local shouldDecline = false
+
+								if data.CurrentOrder.LockedFare < GetState("customer_order").config.min_reward then
+									shouldDecline = true
+								elseif GetState("customer_order").config.premium_only and not data.CurrentOrder.IsPremium then
+									shouldDecline = true
+								elseif data.CurrentOrder.DriverToPickupKm > GetState("customer_order").config.max_pickup_distance then
+									shouldDecline = true
+								elseif data.CurrentOrder.DeliveryDistanceKm < GetState("customer_order").config.min_delivery_distance or data.CurrentOrder.DeliveryDistanceKm > GetState("customer_order").config.max_delivery_distance then
+									shouldDecline = true
+								end
+
+								if shouldDecline then
+									storage.Remotes.PlayerAction.InvokeAction("DeclineOffer", {
+										["OrderId"] = data.CurrentOrder.OrderId
+									})
+									Airflow:Notify({
+										Title = "Farm Offer",
+										Content = "Canceled due to ineligibility.",
+										Icon = "alert-circle",
+										Type = "Info",
+										Duration = 1,
+									})
+									wait(1)
+									cycleFinished = true
+									return
+								end
+								storage.Remotes.PlayerAction.InvokeAction("AcceptOffer", {
+									["OrderId"] = data.CurrentOrder.OrderId
+								})
+								MountMotor()
+								isdriving = true
+								ToggleFarm("AutoDrive")
+								-- TODO: Check NPC auto interaction
+							end
+						else
+							Airflow:Notify({
+								Title = "Farm Warning",
+								Content = "Can't sync state with server.",
+								Icon = "alert-triangle",
+								Type = "Warning",
+								Duration = 1,
+							})
+							wait(1)
+							cycleFinished = true
+							return
+						end
+					end)
+				end
+
+			env.maid:GiveTask(RunService.Heartbeat:Connect(function(dt)
+				timer += dt
+				if timer < env.constants.state_update then return end
+				timer = 0
+				
+				if finishedCycle then
+					finishedCycle = false
+					cycle()
+				end
+			end), "farmcycleLoop")
+		else
+			env.maid:CleanTask("farmcycleLoop")
+		end
 	elseif farmType == "Parcel" then
 		if state then
 			local timer = 0
@@ -266,9 +522,10 @@ local function ToggleFarm(farmType, state)
 				timer += dt
 				if timer < env.constants.state_update then return end
 				timer = 0
-
+				
 				local bonusDrop = storage:FindFirstChild("BonusDropLocations") and storage.BonusDropLocations:FindFirstChild("BonusDrop")
 				if bonusDrop and bonusDrop:IsA("Vector3Value") then
+					SetElement("parcelstatus", "Spawned!", "Success")
 					TeleportCharacter(bonusDrop.Value, Vector3.new(0, 3, 0))
 				end
 			end), "ParcelLoop")
@@ -276,9 +533,9 @@ local function ToggleFarm(farmType, state)
 			env.maid:CleanTask("ParcelLoop")
 			CancelTravel()
 		end
-
 	elseif farmType == "AutoDrive" then
 		if state then
+			GetState("character").status = "Driving"
 			env.maid:GiveTask(RunService.Heartbeat:Connect(function()
 				if player:GetAttribute("AutoDrive") ~= true then
 					player:SetAttribute("AutoDrive", true)
@@ -288,13 +545,110 @@ local function ToggleFarm(farmType, state)
 			env.maid:CleanTask("AutoDriveLoop")
 			player:SetAttribute("AutoDrive", false)
 		end
+	elseif farmType == "DailyReward" then
+		if state then
+			local timer = 0
+			env.maid:GiveTask(RunService.Heartbeat:Connect(function(dt)
+				timer += dt
+				if timer < env.constants.state_update then return end
+				timer = 0
+
+				storage.Remotes.PlayerAction:InvokeServer("ClaimDailyGift", {})
+			end), "AutoDailyReward")
+		else
+			env.maid:CleanTask("AutoDailyReward")
+		end
 	end
 end
 
-local function InitUI()
-	-- Vehicle --
-	local spawn = vehicleTab:CreateGroupbox({Name = "Spawn Vehicle", Side = "Left"})
-	spawn:CreateButton({Name = "Spawn In Front", Callback = function() SpawnVehicle() end})
+-- INITALIZER
+
+storage.remotes.StateSync.OnClientEvent:Connect(function(data)
+	env.signals.StateSync:Fire(data)
+end)
+
+-- UI SETUP
+
+function InitUI()
+	local order = farmTab:CreateGroupbox({Name = "Order Config"})
+	order:CreateSlider({
+		Name = "Min Reward",
+		Desc = "Minimum order reward (Rp)",
+		Range = { 1, 1000000 },
+		Increment = 1000,
+		Suffix = " (Rp)",
+		CurrentValue = 30000,
+		Flag = "MinReward",
+		Callback = function(Value)
+			env.states.customer_order.config.min_reward = Value
+		end,
+	})
+	order:CreateSlider({
+		Name = "Max Pickup Distance",
+		Desc = "Maximum driver to order pickup distance | 0km - 10.000km",
+		Range = { 0, env.states.customer_order.config.max_pickup_distance },
+		Increment = 0.5,
+		Suffix = " km",
+		CurrentValue = env.states.customer_order.config.max_pickup_distance,
+		Flag = "MaxPickupOrderDistance",
+		Callback = function(Value)
+			env.states.customer_order.config.max_pickup_distance = Value
+		end,
+	})
+	order:CreateSlider({
+		Name = "Min Delivery Distance",
+		Desc = "Minimum delivery distance | 0km - 100.000km",
+		Range = { 0, env.states.customer_order.config.max_delivery_distance },
+		Increment = 0.5,
+		Suffix = " km",
+		CurrentValue = env.states.customer_order.config.min_delivery_distance,
+		Flag = "MainDeliveryDistance",
+		Callback = function(Value)
+			env.states.customer_order.config.min_delivery_distance = Value
+		end,
+	})
+	order:CreateSlider({
+		Name = "Max Delivery Distance",
+		Desc = "Maximum delivery distance | 0km - 100.000km",
+		Range = { 0, env.states.customer_order.config.max_delivery_distance },
+		Increment = 0.5,
+		Suffix = " km",
+		CurrentValue = env.states.customer_order.config.max_delivery_distance,
+		Flag = "MainDeliveryDistance",
+		Callback = function(Value)
+			env.states.customer_order.config.max_delivery_distance = Value
+		end,
+	})
+	order:CreateToggle({
+		Name = "Premium Only",
+		Desc = "Only accept golden/premium customer",
+		CurrentValue = false,
+		Callback = function(val)
+			env.states.customer_order.config.premium_only = val
+		end
+	})
+	order:CreateDivider()
+	order:CreateToggle({
+		Name = "Toggle Farm (Slow)",
+		Desc = "Uses auto-drive (Recommended)",
+		CurrentValue = false,
+		Callback = function(val)
+			if val then env.states.auto_farm
+			ToggleFarm("Rojek", val)
+		end
+	})
+	order:CreateToggle({
+		Name = "Toggle Farm (Fast)",
+		Desc = "Uses teleport (High-Risk)",
+		CurrentValue = false,
+		Callback = function(val)
+			ToggleFarm("Rojek", val)
+		end
+	})
+
+	local spawn = vehicleTab:CreateGroupbox({Name = "Spawn Motor", Side = "Left"})
+	spawn:CreateButton({Name = "Spawn In Front", Callback = function() SpawnMotor() end})
+	spawn:CreateButton({Name = "Reset", Callback = function() ResetMotor() end})
 
 	local drive = vehicleTab:CreateGroupbox({Name = "Auto Drive", Side = "Right"})
 	drive:CreateToggle({
@@ -304,16 +658,42 @@ local function InitUI()
 		Callback = function(val) ToggleFarm("AutoDrive", val) end
 	})
 
-	-- Rewards --
 	local parcel = rewardsTab:CreateGroupbox({Name = "Auto Claim Parcel", Side = "Left"})
-	parcel:CreateStatus({Name = "Parcel Status: Hasn't spawn yet", Style = "Dot", Tone = "Error"})
+	env.ui.parcelstatus = parcel:CreateStatus({Name = "Parcel Status: Hasn't spawn yet", Style = "Dot", Tone = "Error"})
 	parcel:CreateToggle({
 		Name = "Auto Claim",
 		Desc = "Auto travel to bonus parcel",
 		CurrentValue = false,
+		Flag = "autoparcel",
 		Callback = function(val) ToggleFarm("Parcel", val) end
 	})
 
+	local daily = rewardsTab:CreateGroupbox({Name = "Daily Rewards", Side = "Left"})
+	daily:CreateStatus({Name = "Next: 00:00:00", Style = "Dot", Tone = "Error"})
+	daily:CreateToggle({
+		Name = "Auto Claim",
+		Desc = "Auto claim daily reward",
+		CurrentValue = false,
+		Flag = "autodreward",
+		Callback = function(val) ToggleFarm("DailyReward", val) end
+	})
+
+	local codes = rewardsTab:CreateGroupbox({Name = "Redeem Codes", Side = "Right"})
+	codes:CreateButton({Name = "Auto Redeem All Codes", Callback = function() RedeemAllCodes() end})
+
+	local teleport = teleportTab:CreateGroupbox({Name = "Teleport", Side = "Left"})
+	teleport:CreateDropdown({
+		Name = "Destination",
+		Desc = "Pick location",
+		Options = GetState("teleport").list,
+		CurrentOption = "",
+		MultipleOptions = false,
+		Flag = "tploc",
+		Callback = function(option)
+			GetState("teleport").picked = option
+		end,
+	})
+	teleport:CreateButton({Name = "Teleport", Callback = function() TeleportDestination() end})
 end
 
 InitUI()
