@@ -569,7 +569,7 @@ end)
 
 -- UI SETUP
 
-function InitUI()
+local function InitUI()
 	local order = farmTab:CreateGroupbox({Name = "Order Config"})
 	order:CreateSlider({
 		Name = "Min Reward",
