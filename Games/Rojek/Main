@@ -426,7 +426,7 @@ end
 function ToggleFarm(farmType, state)
 	if farmType == "Rojek" then
 		if state then
-			local finishedCycle = true
+			local cyclefinished = true
 			local isdriving = false
 			local timer = 0
 
@@ -444,7 +444,7 @@ function ToggleFarm(farmType, state)
 							Duration = 1,
 						})
 						wait(1)
-						cycleFinished = true
+						cyclefinished = true
 						return
 					end
 
@@ -476,7 +476,7 @@ function ToggleFarm(farmType, state)
 										Duration = 1,
 									})
 									wait(1)
-									cycleFinished = true
+									cyclefinished = true
 									return
 								end
 								storage.Remotes.PlayerAction.InvokeAction("AcceptOffer", {
@@ -496,7 +496,7 @@ function ToggleFarm(farmType, state)
 								Duration = 1,
 							})
 							wait(1)
-							cycleFinished = true
+							cyclefinished = true
 							return
 						end
 					end)
@@ -507,8 +507,8 @@ function ToggleFarm(farmType, state)
 				if timer < env.constants.state_update then return end
 				timer = 0
 				
-				if finishedCycle then
-					finishedCycle = false
+				if cyclefinished then
+					cyclefinished = false
 					cycle()
 				end
 			end), "farmcycleLoop")
@@ -628,21 +628,55 @@ function InitUI()
 		end
 	})
 	order:CreateDivider()
-	order:CreateToggle({
+		local isUpdatingToggles = false
+	local slowToggle
+	local fastToggle
+
+	slowToggle = order:CreateToggle({
 		Name = "Toggle Farm (Slow)",
 		Desc = "Uses auto-drive (Recommended)",
 		CurrentValue = false,
 		Callback = function(val)
-			if val then env.states.auto_farm
-			ToggleFarm("Rojek", val)
+			if isUpdatingToggles then return end
+
+			if val then
+				isUpdatingToggles = true
+				if fastToggle and fastToggle.Set then
+					fastToggle:Set(false)
+				end
+				isUpdatingToggles = false
+
+				env.states.auto_farm.mode = "Slow"
+				env.states.auto_farm.toggle = true
+				ToggleFarm("Rojek", true)
+			elseif env.states.auto_farm.mode == "Slow" then
+				env.states.auto_farm.toggle = false
+				ToggleFarm("Rojek", false)
+			end
 		end
 	})
-	order:CreateToggle({
+
+	fastToggle = order:CreateToggle({
 		Name = "Toggle Farm (Fast)",
 		Desc = "Uses teleport (High-Risk)",
 		CurrentValue = false,
 		Callback = function(val)
-			ToggleFarm("Rojek", val)
+			if isUpdatingToggles then return end
+
+			if val then
+				isUpdatingToggles = true
+				if slowToggle and slowToggle.Set then
+					slowToggle:Set(false)
+				end
+				isUpdatingToggles = false
+
+				env.states.auto_farm.mode = "Fast"
+				env.states.auto_farm.toggle = true
+				ToggleFarm("Rojek", true)
+			elseif env.states.auto_farm.mode == "Fast" then
+				env.states.auto_farm.toggle = false
+				ToggleFarm("Rojek", false)
+			end
 		end
 	})
 
