@@ -1,7 +1,8 @@
 --[[ 
 TODO: 
 	- Implement slow and fast auto-farm
-	- update UI
+    - Implement auto interact npc
+	- Update UI
 ]]
 
 print("V1")
@@ -563,7 +564,7 @@ end
 
 -- INITALIZER
 
-storage.remotes.StateSync.OnClientEvent:Connect(function(data)
+storage.Remotes.StateSync.OnClientEvent:Connect(function(data)
 	env.signals.StateSync:Fire(data)
 end)
 
