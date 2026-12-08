@@ -197,7 +197,7 @@ env.maid:GiveTask(Window.Gui.Destroying:Connect(function()
 	env.maid:DoCleaning()
 end), "WindowDestroy")
 
-local farmTab = Window:CreateTab({Name = "Farm", Icon = "farm"})
+local farmTab = Window:CreateTab({Name = "Farm", Icon = "cpu"})
 local rewardsTab = Window:CreateTab({Name = "Rewards", Icon = "gift"})
 local vehicleTab = Window:CreateTab({Name = "Vehicle", Icon = "car"})
 local rorexTab = Window:CreateTab({Name = "Rorex", Icon = "trending-up"})
@@ -209,11 +209,11 @@ local visualTab = Window:CreateTab({Name = "Visual", Icon = "eye"})
 local panicTab = Window:CreateTab({Name = "Panic", Icon = "shield-alert"})
 local settingsTab = Window:CreateTab({Name = "Settings", Icon = "settings"})
 
-for _, module in pairs(client:GetChildren()) do
+--[[for _, module in pairs(client:GetChildren()) do
 	if module:IsA("ModuleScript") then
 		env.controllers[module.Name] = require(module)
 	end
-end
+end]]
 
 function GetState(stateName)
 	if typeof(stateName) ~= "string" then return nil end
