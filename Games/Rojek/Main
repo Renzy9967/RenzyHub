@@ -5,7 +5,7 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-print("V1")
+print("V1.01")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CollectionService = game:GetService("CollectionService")
@@ -102,7 +102,7 @@ local env = {
 	},
 	maid = Maid.new(),
 	constants = {
-        max_travel_distance = 149
+        max_travel_distance = 149,
 		max_travelSpeed = 100,
 		state_update = 1,
 	},
@@ -430,6 +430,7 @@ function ToggleFarm(farmType, state)
 	if farmType == "Rojek" then
 		if state then
 			local cyclefinished = true
+            local order_ready = false
 			local timer = 0
 
 			local function HandleOrderInteraction(data, order)
@@ -459,6 +460,7 @@ function ToggleFarm(farmType, state)
 
 					fireproximityprompt(prompt)
 				end
+
 				if order.ServiceType == "Rojek" then
 					if data.JobState == "AtPickup" then
 						local customer = FindOwnerProp(workspace.RojekRuntime.Customers)
@@ -476,6 +478,14 @@ function ToggleFarm(farmType, state)
 						end
 					end
 				else
+                    local max_wait = 360
+                    local count = 0
+                    if not order_ready then
+                    while not order_ready do
+                      if max_wait == count then return end
+                      count += 1
+                      wait(1)
+                    end
 					local prop = FindOwnerProp(workspace.RojekRuntime.OrderProps)
 					if not prop then return end
 
@@ -530,7 +540,7 @@ function ToggleFarm(farmType, state)
 							
 							local success = pcall(function()
 								storage.Remotes.PlayerAction.InvokeAction("AcceptOffer", {
-									["OrderId"] = data.CurrentOrder.OrderId
+									OrderId = data.CurrentOrder.OrderId
 								})
 							end)
 								
@@ -548,6 +558,18 @@ function ToggleFarm(farmType, state)
 								return
 							end
 						elseif data.JobState == "ToPickup" or data.JobState == "ToDropoff" then
+                            if data.JobState == "ToPickup" and data.CurrentOrder and data.CurrentOrder.ServiceType ~= "Rojek" then
+                                local event
+                                event = storage.Remotes.Notification.OnClientEvent:Connect(function(data)
+                                if data and data.Message == "Pesanan siap diambil!" then
+                                      event:Disconnect()
+                                      order_ready = true
+                                    end
+                                end)
+                            else
+                                order_ready = true
+                            end
+
 							if GetState("auto_farm").mode == "Slow" then
 								MountMotor()
 								SetElement("auto_drive", true)
