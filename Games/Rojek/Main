@@ -1,8 +1,8 @@
 --[[ 
 TODO: 
-	- Implement slow and fast auto-farm
-    - Implement auto interact npc
+	- Test StateSync when processing order
 	- Update UI
+	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
 print("V1")
@@ -157,13 +157,14 @@ local env = {
 			},
 		},
 	},
-	redeem_codes = {"OJOLSUKSES"},
+	redeem_codes = {"OJOLSUKSES", "ROJEKBALIK", "2MVISITS"},
 	controllers = {},
 }
 
 env.maid:GiveTask(player.CharacterAdded:Connect(function(newChar)
-	newChar:WaitForChild("HumanoidRootPart")
 	env.states.character.model = newChar
+	env.states.character.root = newChar:WaitForChild("HumanoidRootPart")
+	env.states.character.humanoid = newChar:WaitForChild("Humanoid")
 	env.states.character.status = "Idle"
 	env.signals.OnStateChanged:Fire("character", env.states.character)
 end), "CharacterRespawn")
@@ -197,12 +198,12 @@ env.maid:GiveTask(Window.Gui.Destroying:Connect(function()
 	env.maid:DoCleaning()
 end), "WindowDestroy")
 
-local farmTab = Window:CreateTab({Name = "Farm", Icon = "cpu"})
+local farmTab = Window:CreateTab({Name = "Farm", Icon = "steering-wheel"})
 local rewardsTab = Window:CreateTab({Name = "Rewards", Icon = "gift"})
 local vehicleTab = Window:CreateTab({Name = "Vehicle", Icon = "car"})
 local rorexTab = Window:CreateTab({Name = "Rorex", Icon = "trending-up"})
 local teleportTab = Window:CreateTab({Name = "Teleport", Icon = "map-pin"})
-local crewTab = Window:CreateTab({Name = "Crew", Icon = "users"})
+local crewTab = Window:CreateTab({Name = "Crew", Icon = "user-round-group"})
 local charTab = Window:CreateTab({Name = "Player", Icon = "user"})
 local miscTab = Window:CreateTab({Name = "Misc", Icon = "menu"})
 local visualTab = Window:CreateTab({Name = "Visual", Icon = "eye"})
@@ -221,7 +222,7 @@ function GetState(stateName)
 end
 
 function SetElement(name, value, tone)
-	local element = GetState("ui")[name]
+	local element = env.ui[name]
 	if element then
 		element:Set(value)
 		if tone then
@@ -236,7 +237,7 @@ function TeleportCharacter(pos, offset)
 	if not charState or charState.status ~= "Idle" then return end
 
 	local model = charState.model
-	local primaryPart = model and model.PrimaryPart
+	local primaryPart = model and model.root
 	if not primaryPart then return end
 
 	local targetPos = pos + (offset or Vector3.zero)
@@ -405,8 +406,12 @@ function SpawnMotor()
 	return storage.Remotes.PlayerAction:InvokeServer("SpawnMotor", {})
 end
 
-function ResetMotor()
+function DismountMotor()
 	storage.Remotes.PlayerAction:InvokeServer("DismountMotor", {})
+end
+
+function ResetMotor()
+	DismountMotor()
 	task.wait(3)
 	SpawnMotor()
 end
@@ -419,6 +424,7 @@ function MountMotor()
 			prompt = prompt:FindFirstChild("DrivePrompt")
 			if prompt then
 				fireproximityprompt(prompt)
+				motor.DriverSeat:Sit(GetState("character").humanoid)
 			end
 		end
 	end
@@ -428,80 +434,170 @@ function ToggleFarm(farmType, state)
 	if farmType == "Rojek" then
 		if state then
 			local cyclefinished = true
-			local isdriving = false
 			local timer = 0
 
-			local function cycle()
-					local success, _ = pcall(function()  
-						return storage.Remotes.PlayerAction:InvokeServer("SetOnline", {Online = true})
+			local function HandleOrderInteraction(data, order)
+				local function FindOwnerProp(folder)
+					local prop = nil
+					for _, v in pairs(folder:GetChildren()) do
+						if v:GetAttribute("OwnerUserId") and v:GetAttribute("OwnerUserId") == player.UserId then
+							prop = v
+							break
+						end
+					end
+
+					return prop
+				end
+
+				local function HandleTalkPrompt(prompt)
+					if not prompt then return end
+					storage.Remotes.Dialogue.OnClientEvent:Once(function(data)
+						if data and data.Id then
+							storage.Remotes.Dialogue:FireServer(
+								"Choose",
+								data.Id,
+								"take"
+							)
+						end
 					end)
 
-					if not success then
+					fireproximityprompt(prompt)
+				end
+				if order.ServiceType == "Rojek" then
+					if data.JobState == "AtPickup" then
+						local customer = FindOwnerProp(workspace.RojekRuntime.Customers)
+						if not customer then return end
+
+						ResetMotor()
+						local root = customer.HumanoidRootPart
+						if root then
+							GetState("character").root.CFrame = root.CFrame * CFrame.new(0,0,-3)
+							workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, pos)
+							root = root:FindFirstChildWhichIsA("ProximityPrompt")
+							if root and root.Name == "PickupTalk" then
+								HandleTalkPrompt(root)
+							end
+						end
+					end
+				else
+					local prop = FindOwnerProp(workspace.RojekRuntime.OrderProps)
+					if not prop then return end
+
+					local prompt = prop:FindFirstChildWhichIsA("ProximityPrompt")
+					if prompt and prompt.Name == "PickupTalk" then
+						HandleTalkPrompt(prompt)
+					end
+				end
+			end
+
+			local function cycle()
+				local conn 
+				conn = env.signals.StateSync:Connect(function(data)
+					if data and data.JobState then
+						if data.JobState == "OfferPending" then	
+							Airflow:Notify({
+								Title = "Farm Info",
+								Content = "Found new order!",
+								Icon = "alert-circle",
+								Type = "Info",
+								Duration = 0.5,
+							})
+							GetState("customer_order").current_order = data.CurrentOrder
+							local shouldDecline = false
+
+							if data.CurrentOrder.LockedFare < GetState("customer_order").config.min_reward then
+								shouldDecline = true
+							elseif GetState("customer_order").config.premium_only and not data.CurrentOrder.IsPremium then
+								shouldDecline = true
+							elseif data.CurrentOrder.DriverToPickupKm > GetState("customer_order").config.max_pickup_distance then
+								shouldDecline = true
+							elseif data.CurrentOrder.DeliveryDistanceKm < GetState("customer_order").config.min_delivery_distance or data.CurrentOrder.DeliveryDistanceKm > GetState("customer_order").config.max_delivery_distance then
+								shouldDecline = true
+							end
+
+							if shouldDecline then
+								storage.Remotes.PlayerAction.InvokeAction("DeclineOffer", {
+									["OrderId"] = data.CurrentOrder.OrderId
+								})
+								Airflow:Notify({
+									Title = "Farm Offer",
+									Content = "Canceled due to ineligibility.",
+									Icon = "alert-circle",
+									Type = "Info",
+									Duration = 1,
+								})
+								wait(1)
+								cyclefinished = true
+								conn:Disconnect()
+								return
+							end
+							
+							local success = pcall(function()
+								storage.Remotes.PlayerAction.InvokeAction("AcceptOffer", {
+									["OrderId"] = data.CurrentOrder.OrderId
+								})
+							end)
+								
+							if not success then
+								Airflow:Notify({
+									Title = "Farm Error",
+									Content = "Can't communicate with server.",
+									Icon = "alert-triangle",
+									Type = "Error",
+									Duration = 1,
+								})
+								wait(1)
+								cyclefinished = true
+								conn:Disconnect()
+								return
+							end
+						elseif data.JobState == "ToPickup" or data.JobState == "ToDropoff" then
+							if GetState("auto_farm").mode == "Slow" then
+								MountMotor()
+								SetElement("auto_drive", true)
+							else
+								SetElement("auto_drive", false)
+								local pos = data.JobState == "ToPickup" and data.PickupPosition or data.DropoffPosition
+								DismountMotor()
+								TeleportCharacter(pos)
+							end
+						elseif data.JobState == "AtPickup" or data.JobState == "AtDropoff" then
+							HandleOrderInteraction(data, data.CurrentOrder)
+						elseif data.JobState == "Cancelled" or data.JobState == "Completed" then
+							conn:Disconnect()
+							cyclefinished = true
+						end
+					else
 						Airflow:Notify({
-							Title = "Farm Error",
-							Content = "Can't communicate with server.",
+							Title = "Farm Warning",
+							Content = "Can't sync state with server.",
 							Icon = "alert-triangle",
-							Type = "Error",
+							Type = "Warning",
 							Duration = 1,
 						})
 						wait(1)
 						cyclefinished = true
 						return
 					end
+				end)
 
-					env.signals.StateSync:Once(function(data)
-						if data then
-							if data.JobState and data.JobState == "OfferPending" then
-								GetState("customer_order").current_order = data.CurrentOrder
-								local shouldDecline = false
+				local success, _ = pcall(function()  
+					return storage.Remotes.PlayerAction:InvokeServer("SetOnline", {Online = true})
+				end)
 
-								if data.CurrentOrder.LockedFare < GetState("customer_order").config.min_reward then
-									shouldDecline = true
-								elseif GetState("customer_order").config.premium_only and not data.CurrentOrder.IsPremium then
-									shouldDecline = true
-								elseif data.CurrentOrder.DriverToPickupKm > GetState("customer_order").config.max_pickup_distance then
-									shouldDecline = true
-								elseif data.CurrentOrder.DeliveryDistanceKm < GetState("customer_order").config.min_delivery_distance or data.CurrentOrder.DeliveryDistanceKm > GetState("customer_order").config.max_delivery_distance then
-									shouldDecline = true
-								end
-
-								if shouldDecline then
-									storage.Remotes.PlayerAction.InvokeAction("DeclineOffer", {
-										["OrderId"] = data.CurrentOrder.OrderId
-									})
-									Airflow:Notify({
-										Title = "Farm Offer",
-										Content = "Canceled due to ineligibility.",
-										Icon = "alert-circle",
-										Type = "Info",
-										Duration = 1,
-									})
-									wait(1)
-									cyclefinished = true
-									return
-								end
-								storage.Remotes.PlayerAction.InvokeAction("AcceptOffer", {
-									["OrderId"] = data.CurrentOrder.OrderId
-								})
-								MountMotor()
-								isdriving = true
-								ToggleFarm("AutoDrive")
-								-- TODO: Check NPC auto interaction
-							end
-						else
-							Airflow:Notify({
-								Title = "Farm Warning",
-								Content = "Can't sync state with server.",
-								Icon = "alert-triangle",
-								Type = "Warning",
-								Duration = 1,
-							})
-							wait(1)
-							cyclefinished = true
-							return
-						end
-					end)
+				if not success then
+					Airflow:Notify({
+						Title = "Farm Error",
+						Content = "Can't communicate with server.",
+						Icon = "alert-triangle",
+						Type = "Error",
+						Duration = 1,
+					})
+					wait(1)
+					cyclefinished = true
+					return
 				end
+			end
 
 			env.maid:GiveTask(RunService.Heartbeat:Connect(function(dt)
 				timer += dt
@@ -572,6 +668,7 @@ end)
 
 local function InitUI()
 	local order = farmTab:CreateGroupbox({Name = "Order Config"})
+	order:CreateDivider({Name = "Config Farm"})
 	order:CreateSlider({
 		Name = "Min Reward",
 		Desc = "Minimum order reward (Rp)",
@@ -581,43 +678,43 @@ local function InitUI()
 		CurrentValue = 30000,
 		Flag = "MinReward",
 		Callback = function(Value)
-			env.states.customer_order.config.min_reward = Value
+			GetState("customer_order").config.min_reward = Value
 		end,
 	})
 	order:CreateSlider({
 		Name = "Max Pickup Distance",
 		Desc = "Maximum driver to order pickup distance | 0km - 10.000km",
-		Range = { 0, env.states.customer_order.config.max_pickup_distance },
+		Range = { 0, GetState("customer_order").config.max_pickup_distance },
 		Increment = 0.5,
 		Suffix = " km",
-		CurrentValue = env.states.customer_order.config.max_pickup_distance,
+		CurrentValue = GetState("customer_order").config.max_pickup_distance,
 		Flag = "MaxPickupOrderDistance",
 		Callback = function(Value)
-			env.states.customer_order.config.max_pickup_distance = Value
+			GetState("customer_order").config.max_pickup_distance = Value
 		end,
 	})
 	order:CreateSlider({
 		Name = "Min Delivery Distance",
 		Desc = "Minimum delivery distance | 0km - 100.000km",
-		Range = { 0, env.states.customer_order.config.max_delivery_distance },
+		Range = { 0, GetState("customer_order").config.max_delivery_distance },
 		Increment = 0.5,
 		Suffix = " km",
-		CurrentValue = env.states.customer_order.config.min_delivery_distance,
+		CurrentValue = GetState("customer_order").config.min_delivery_distance,
 		Flag = "MainDeliveryDistance",
 		Callback = function(Value)
-			env.states.customer_order.config.min_delivery_distance = Value
+			GetState("customer_order").config.min_delivery_distance = Value
 		end,
 	})
 	order:CreateSlider({
 		Name = "Max Delivery Distance",
 		Desc = "Maximum delivery distance | 0km - 100.000km",
-		Range = { 0, env.states.customer_order.config.max_delivery_distance },
+		Range = { 0, GetState("customer_order").config.max_delivery_distance },
 		Increment = 0.5,
 		Suffix = " km",
-		CurrentValue = env.states.customer_order.config.max_delivery_distance,
+		CurrentValue = GetState("customer_order").config.max_delivery_distance,
 		Flag = "MainDeliveryDistance",
 		Callback = function(Value)
-			env.states.customer_order.config.max_delivery_distance = Value
+			GetState("customer_order").config.max_delivery_distance = Value
 		end,
 	})
 	order:CreateToggle({
@@ -625,11 +722,11 @@ local function InitUI()
 		Desc = "Only accept golden/premium customer",
 		CurrentValue = false,
 		Callback = function(val)
-			env.states.customer_order.config.premium_only = val
+			GetState("customer_order").config.premium_only = val
 		end
 	})
-	order:CreateDivider()
-		local isUpdatingToggles = false
+	order:CreateDivider({Name = "Toggle Farm"})
+	local isUpdatingToggles = false
 	local slowToggle
 	local fastToggle
 
@@ -647,11 +744,11 @@ local function InitUI()
 				end
 				isUpdatingToggles = false
 
-				env.states.auto_farm.mode = "Slow"
-				env.states.auto_farm.toggle = true
+				GetState("auto_farm").mode = "Slow"
+				GetState("auto_farm").toggle = true
 				ToggleFarm("Rojek", true)
-			elseif env.states.auto_farm.mode == "Slow" then
-				env.states.auto_farm.toggle = false
+			elseif GetState("auto_farm").mode == "Slow" then
+				GetState("auto_farm").toggle = false
 				ToggleFarm("Rojek", false)
 			end
 		end
@@ -671,11 +768,11 @@ local function InitUI()
 				end
 				isUpdatingToggles = false
 
-				env.states.auto_farm.mode = "Fast"
-				env.states.auto_farm.toggle = true
+				GetState("auto_farm").mode = "Fast"
+				GetState("auto_farm").toggle = true
 				ToggleFarm("Rojek", true)
-			elseif env.states.auto_farm.mode == "Fast" then
-				env.states.auto_farm.toggle = false
+			elseif GetState("auto_farm").mode == "Fast" then
+				GetState("auto_farm").toggle = false
 				ToggleFarm("Rojek", false)
 			end
 		end
@@ -685,8 +782,11 @@ local function InitUI()
 	spawn:CreateButton({Name = "Spawn In Front", Callback = function() SpawnMotor() end})
 	spawn:CreateButton({Name = "Reset", Callback = function() ResetMotor() end})
 
+	local motorService = vehicleTab:CreateGroupbox({Name = "Service Motor", Side = "Left"})
+	motorService:CreateButton({Name = "Spawn In Front", Callback = function() SpawnMotor() end})
+
 	local drive = vehicleTab:CreateGroupbox({Name = "Auto Drive", Side = "Right"})
-	drive:CreateToggle({
+	env.ui.auto_drive = drive:CreateToggle({
 		Name = "Auto Drive",
 		Desc = "Enable or disable auto drive",
 		CurrentValue = false,
@@ -704,7 +804,6 @@ local function InitUI()
 	})
 
 	local daily = rewardsTab:CreateGroupbox({Name = "Daily Rewards", Side = "Left"})
-	daily:CreateStatus({Name = "Next: 00:00:00", Style = "Dot", Tone = "Error"})
 	daily:CreateToggle({
 		Name = "Auto Claim",
 		Desc = "Auto claim daily reward",
