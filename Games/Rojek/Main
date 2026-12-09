@@ -102,6 +102,7 @@ local env = {
 	},
 	maid = Maid.new(),
 	constants = {
+        max_travel_distance = 149
 		max_travelSpeed = 100,
 		state_update = 1,
 	},
@@ -198,12 +199,12 @@ env.maid:GiveTask(Window.Gui.Destroying:Connect(function()
 	env.maid:DoCleaning()
 end), "WindowDestroy")
 
-local farmTab = Window:CreateTab({Name = "Farm", Icon = "steering-wheel"})
+local farmTab = Window:CreateTab({Name = "Farm", Icon = "cpu"})
 local rewardsTab = Window:CreateTab({Name = "Rewards", Icon = "gift"})
 local vehicleTab = Window:CreateTab({Name = "Vehicle", Icon = "car"})
 local rorexTab = Window:CreateTab({Name = "Rorex", Icon = "trending-up"})
 local teleportTab = Window:CreateTab({Name = "Teleport", Icon = "map-pin"})
-local crewTab = Window:CreateTab({Name = "Crew", Icon = "user-round-group"})
+local crewTab = Window:CreateTab({Name = "Crew", Icon = "users"})
 local charTab = Window:CreateTab({Name = "Player", Icon = "user"})
 local miscTab = Window:CreateTab({Name = "Misc", Icon = "menu"})
 local visualTab = Window:CreateTab({Name = "Visual", Icon = "eye"})
@@ -236,14 +237,13 @@ function TeleportCharacter(pos, offset)
 	local charState = GetState("character")
 	if not charState or charState.status ~= "Idle" then return end
 
-	local model = charState.model
-	local primaryPart = model and model.root
+	local primaryPart = charState.root
 	if not primaryPart then return end
 
 	local targetPos = pos + (offset or Vector3.zero)
 	local dist = (primaryPart.Position - targetPos).Magnitude
 
-	if dist < 150 then
+	if dist < env.constants.max_travel_distance then
 		charState.status = "Teleporting"
 		primaryPart.CFrame = CFrame.new(targetPos)
 		task.wait()
@@ -348,7 +348,7 @@ end
 
 function RedeemAllCodes()
 	for _, v in ipairs(env.redeem_codes) do
-		local result = storage.Remotes.PlayerAction:InvokeServer("RedeemCode", {v})
+		local result = storage.Remotes.PlayerAction:InvokeServer("RedeemCode", {Code = v})
 		
 		if result then
 			if result.Success then
@@ -419,13 +419,9 @@ end
 function MountMotor()
 	local motor = FindOwnMotor()
 	if motor then
-		local prompt = motor:FindFirstChild("DriverSeat")
-		if prompt then
-			prompt = prompt:FindFirstChild("DrivePrompt")
-			if prompt then
-				fireproximityprompt(prompt)
-				motor.DriverSeat:Sit(GetState("character").humanoid)
-			end
+		local seat = motor:FindFirstChild("DriverSeat")
+		if seat then
+		  motor.DriverSeat:Sit(GetState("character").humanoid)
 		end
 	end
 end
