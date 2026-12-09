@@ -149,6 +149,8 @@ local env = {
 		character = {
 			status = "Idle",
 			model = characterModel,
+            root = characterModel and characterModel:FindFirstChild("HumanoidRootPart")
+            humanoid = characterModel and characterModel:FindFirstChild("Humanoid")
 			last_pos = characterModel and characterModel.PrimaryPart and characterModel.PrimaryPart.Position or Vector3.new(0, 0, 0),
 		},
 		phone = {
@@ -237,11 +239,11 @@ function TeleportCharacter(pos, offset)
 	local charState = GetState("character")
 	if not charState or charState.status ~= "Idle" then return end
 
-	local primaryPart = charState.root
-	if not primaryPart then return end
+	local root = charState.root
+	if not root then return end
 
 	local targetPos = pos + (offset or Vector3.zero)
-	local dist = (primaryPart.Position - targetPos).Magnitude
+	local dist = (root.Position - targetPos).Magnitude
 
 	if dist < env.constants.max_travel_distance then
 		charState.status = "Teleporting"
@@ -255,24 +257,24 @@ function TeleportCharacter(pos, offset)
 		local bodyVel = Instance.new("BodyVelocity")
 		bodyVel.Velocity = Vector3.zero
 		bodyVel.MaxForce = Vector3.new(9e9, 9e9, 9e9)
-		bodyVel.Parent = primaryPart
+		bodyVel.Parent = root
 		env.maid:GiveTask(bodyVel, "TravelBodyVel")
 
 		local travelConn
 		travelConn = RunService.Heartbeat:Connect(function(dt)
-			if not model or not model.Parent or not primaryPart or charState.status ~= "Traveling" then
+			if not root or charState.status ~= "Traveling" then
 				env.maid:CleanTask("TravelLoop")
 				env.maid:CleanTask("TravelBodyVel")
 				charState.status = "Idle"
 				return
 			end
 
-			local currentPos = primaryPart.Position
+			local currentPos = root.Position
 			local diff = targetPos - currentPos
 			local remainingDist = diff.Magnitude
 
 			if remainingDist <= (speed * dt) or remainingDist < 2 then
-				primaryPart.CFrame = CFrame.new(targetPos)
+				root.CFrame = CFrame.new(targetPos)
 				env.maid:CleanTask("TravelLoop")
 				env.maid:CleanTask("TravelBodyVel")
 				charState.status = "Idle"
@@ -281,7 +283,7 @@ function TeleportCharacter(pos, offset)
 
 			local step = diff.Unit * (speed * dt)
 			local nextPos = currentPos + step
-			primaryPart.CFrame = CFrame.lookAt(nextPos, targetPos)
+			root.CFrame = CFrame.lookAt(nextPos, targetPos)
 		end)
 
 		env.maid:GiveTask(travelConn, "TravelLoop")
@@ -470,7 +472,7 @@ function ToggleFarm(farmType, state)
 						local root = customer.HumanoidRootPart
 						if root then
 							GetState("character").root.CFrame = root.CFrame * CFrame.new(0,0,-3)
-							workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, pos)
+							workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, root.CFrame.Position)
 							root = root:FindFirstChildWhichIsA("ProximityPrompt")
 							if root and root.Name == "PickupTalk" then
 								HandleTalkPrompt(root)
@@ -481,14 +483,17 @@ function ToggleFarm(farmType, state)
                     local max_wait = 360
                     local count = 0
                     if not order_ready then
-                    while not order_ready do
-                      if max_wait == count then return end
-                      count += 1
-                      wait(1)
+                      while not order_ready do
+                        if max_wait == count then return end
+                        count += 1
+                        wait(1)
+                      end
                     end
 					local prop = FindOwnerProp(workspace.RojekRuntime.OrderProps)
 					if not prop then return end
 
+                    GetState("character").root.CFrame = prop.CFrame * CFrame.new(0,0,-3)
+				    workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, prop.CFrame.Position)
 					local prompt = prop:FindFirstChildWhichIsA("ProximityPrompt")
 					if prompt and prompt.Name == "PickupTalk" then
 						HandleTalkPrompt(prompt)
@@ -522,7 +527,7 @@ function ToggleFarm(farmType, state)
 							end
 
 							if shouldDecline then
-								storage.Remotes.PlayerAction.InvokeAction("DeclineOffer", {
+								storage.Remotes.PlayerAction.InvokeServer("DeclineOffer", {
 									["OrderId"] = data.CurrentOrder.OrderId
 								})
 								Airflow:Notify({
@@ -539,7 +544,7 @@ function ToggleFarm(farmType, state)
 							end
 							
 							local success = pcall(function()
-								storage.Remotes.PlayerAction.InvokeAction("AcceptOffer", {
+								storage.Remotes.PlayerAction.InvokeServer("AcceptOffer", {
 									OrderId = data.CurrentOrder.OrderId
 								})
 							end)
@@ -579,7 +584,7 @@ function ToggleFarm(farmType, state)
 								DismountMotor()
 								TeleportCharacter(pos)
 							end
-						elseif data.JobState == "AtPickup" or data.JobState == "AtDropoff" then
+						elseif data.JobState == "AtPickup" then
 							HandleOrderInteraction(data, data.CurrentOrder)
 						elseif data.JobState == "Cancelled" or data.JobState == "Completed" then
 							conn:Disconnect()
