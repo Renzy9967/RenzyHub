@@ -1,10 +1,11 @@
 --[[ 
 TODO: 
+	- Test StateSync when processing order
 	- Update UI
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-print("V1.03")
+print("V1.04")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local VirtualInputManager = game:GetService("VirtualInputManager")
@@ -731,10 +732,10 @@ function ToggleFarm(farmType, state)
 								dbg(data.JobState, "Teleporting to " .. tostring(pos))
 								DismountMotor()
 								TeleportCharacter(pos, Vector3.new(0, 3, 0), true, function()
-									if order.ServiceType == "Rojek" then
-										if data.JobState == "ToPickup" then
-											HandleOrderInteraction(GetState("customer_order"), order)
-										elseif data.JobState == "ToDropoff" then
+									if data.JobState == "ToPickup" then
+										HandleOrderInteraction(GetState("customer_order"), order)
+									elseif data.JobState == "ToDropoff" then
+										if order.ServiceType == "Rojek" then
 											ResetMotor()
 										end
 									end
