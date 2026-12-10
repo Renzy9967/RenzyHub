@@ -1,14 +1,13 @@
 --[[ 
 TODO: 
-	- Test StateSync when processing order
 	- Update UI
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-print("V1.01")
+print("V1.03")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local CollectionService = game:GetService("CollectionService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 local RunService = game:GetService("RunService")
 
 local Airflow = loadstring(game:HttpGet("https://raw.githubusercontent.com/bobloscript/Robly_Airflow/refs/heads/main/Source.luau"))()
@@ -234,10 +233,26 @@ function SetElement(name, value, tone)
 	end
 end
 
-function TeleportCharacter(pos, offset)
+function TeleportCharacter(pos, offset, pending, callback)
 	if not pos then return end
+
+	if typeof(pos) ~= "Vector3" then
+		warn("[TeleportCharacter] Invalid pos type:", typeof(pos), pos)
+		return
+	end
+	if offset then
+		if offset ~= nil and typeof(offset) ~= "Vector3" then
+			warn("[TeleportCharacter] Invalid offset type:", typeof(offset), offset)
+			offset = Vector3.zero
+		end
+	end 
 	local charState = GetState("character")
-	if not charState or charState.status ~= "Idle" then return end
+	if not charState or charState.status ~= "Idle" then
+		if pending then 
+			repeat task.wait(1) until GetState("character").status == "Idle"
+		end
+		return 
+	end
 
 	local root = charState.root
 	if not root then return end
@@ -278,6 +293,9 @@ function TeleportCharacter(pos, offset)
 				env.maid:CleanTask("TravelLoop")
 				env.maid:CleanTask("TravelBodyVel")
 				charState.status = "Idle"
+				if callback then
+					callback()
+				end
 				return
 			end
 
@@ -303,7 +321,7 @@ end
 
 function TeleportDestination()
 	local destination = GetState("teleport").picked
-	if GetState("character").status ~= "Idle" or GetState("teleport").db then 
+	if GetState("character").status ~= "Idle" or GetState("teleport").db or GetState("auto_farm").toggle then 
 		Airflow:Notify({
 			Title = "Teleport Error",
 			Content = "Please wait before teleporting!",
@@ -328,12 +346,13 @@ function TeleportDestination()
 
 		task.delay(1, function()
 			GetState("teleport").db = false
+			GetState("character").status = "Idle"
 		end)
 
 		Airflow:Notify({
 			Title = "Teleport",
 			Content = "Teleport Finished",
-			Icon = "alert-circle",
+			Icon = "alert-triangle",
 			Type = "Info",
 			Duration = 0.5,
 		})
@@ -355,7 +374,7 @@ function RedeemAllCodes()
 		if result then
 			if result.Success then
 				Airflow:Notify({
-					Title = "Redeemed Successfully",
+					Title = string.format("Redeemed Successfully (%s)", v),
 					Content = result.Message,
 					Icon = "check",
 					Type = "Success",
@@ -363,7 +382,7 @@ function RedeemAllCodes()
 				})
 			else
 				Airflow:Notify({
-					Title = "Redeem Error",
+					Title = string.format("Redeem Error (%s)", v),
 					Content = result.Message,
 					Icon = "alert-triangle",
 					Type = "Error",
@@ -380,7 +399,7 @@ function RedeemAllCodes()
 			})
 		end
 
-		task.wait(1)
+		task.wait(3)
 	end
 end
 
@@ -429,133 +448,231 @@ function MountMotor()
 end
 
 function ToggleFarm(farmType, state)
+	local function dbg(tag, msg)
+		print(string.format("[FarmDebug][%s][%s] %s", tostring(farmType), tostring(tag), tostring(msg)))
+	end
+
 	if farmType == "Rojek" then
 		if state then
+			dbg("Init", "Rojek farm started | mode=" .. tostring(GetState("auto_farm") and GetState("auto_farm").mode))
 			local cyclefinished = true
 			local order_ready = false
+			local picking_up = false
 			local timer = 0
 
 			local function HandleOrderInteraction(data, order)
+				dbg("Interact", "Enter HandleOrderInteraction | JobState=" .. tostring(data and data.job_state) .. " | ServiceType=" .. tostring(order and order.ServiceType))
+
 				local function FindOwnerProp(folder)
+					if not folder then
+						dbg("FindProp", "Folder is nil")
+						return nil
+					end
 					for _, v in pairs(folder:GetChildren()) do
 						if v:GetAttribute("OwnerUserId") == player.UserId then
+							dbg("FindProp", "Found owned prop: " .. v:GetFullName())
 							return v
 						end
 					end
+					dbg("FindProp", "No owned prop in " .. folder:GetFullName())
 					return nil
 				end
 
 				local function HandleTalkPrompt(prompt)
-					if not prompt then return end
+					if not prompt then
+						dbg("TalkPrompt", "Prompt is nil")
+						return
+					end
+					dbg("TalkPrompt", "Connecting Dialogue.OnClientEvent:Once & firing prompt: " .. prompt:GetFullName())
 					storage.Remotes.Dialogue.OnClientEvent:Once(function(dlgData)
+						dbg("Dialogue", "Received Id=" .. tostring(dlgData and dlgData.Id))
 						if dlgData and dlgData.Id then
-							storage.Remotes.Dialogue:FireServer("Choose", dlgData.Id, "take")
+							VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.One, false, game)
+							task.wait(0.05)
+							VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.One, false, game)
+							--storage.Remotes.Dialogue:FireServer("Choose", dlgData.Id, "take")
+							dbg("Dialogue", "Sent Choose/'take' for Id=" .. tostring(dlgData.Id))
 						end
 					end)
 					fireproximityprompt(prompt)
 				end
 
 				if order.ServiceType == "Rojek" then
-					if data.JobState == "AtPickup" then
-						local customer = FindOwnerProp(workspace.RojekRuntime.Customers)
-						if not customer then return end
+					if data.job_state == "AtPickup" or data.job_state == "ToPickup" then
+						local customersFolder = workspace:FindFirstChild("RojekRuntime") and workspace.RojekRuntime:FindFirstChild("Customers")
+						local customer = FindOwnerProp(customersFolder)
+						if not customer then
+							dbg("RojekPickup", "Customer not found")
+							return
+						end
 
-						ResetMotor()
 						local root = customer:FindFirstChild("HumanoidRootPart")
-						if root and GetState("character").root then
-							GetState("character").root.CFrame = root.CFrame * CFrame.new(0, 0, -3)
+						local charRoot = GetState("character") and GetState("character").root
+						if root and charRoot then
+							charRoot.CFrame = root.CFrame * CFrame.new(0, 0, -3)
+
+							dbg("RojekPickup", "Resetting motor before moving to customer")
+							ResetMotor()
+							wait()
 							workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, root.CFrame.Position)
 							local prompt = root:FindFirstChildWhichIsA("ProximityPrompt")
 							if prompt and prompt.Name == "PickupTalk" then
 								HandleTalkPrompt(prompt)
+							else
+								dbg("RojekPickup", "PickupTalk prompt missing or wrong name: " .. tostring(prompt and prompt.Name))
 							end
+						else
+							dbg("RojekPickup", "Missing customer root (" .. tostring(root) .. ") or charRoot (" .. tostring(charRoot) .. ")")
 						end
 					end
 				else
 					local max_wait = 360
 					local count = 0
+					if not order_ready then
+						dbg("NonRojekWait", "Waiting for order_ready (max " .. max_wait .. "s)")
+					end
 					while not order_ready do
-						if count >= max_wait then return end
+						if count >= max_wait then
+							dbg("NonRojekWait", "Timed out waiting for order_ready")
+							return
+						end
 						count += 1
+						if count % 10 == 0 then
+							dbg("NonRojekWait", "Still waiting... elapsed=" .. count .. "s")
+						end
 						task.wait(1)
 					end
 
-					local prop = FindOwnerProp(workspace.RojekRuntime.OrderProps)
-					if not prop then return end
+					local propsFolder = workspace:FindFirstChild("RojekRuntime") and workspace.RojekRuntime:FindFirstChild("OrderProps")
+					local prop = FindOwnerProp(propsFolder)
+					if not prop then
+						dbg("NonRojekPickup", "OrderProp not found")
+						return
+					end
 
-					GetState("character").root.CFrame = prop.CFrame * CFrame.new(0, 0, -3)
-					workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, prop.CFrame.Position)
+					local charRoot = GetState("character") and GetState("character").root
+					if charRoot and prop:IsA("BasePart") then
+						charRoot.CFrame = prop.CFrame * CFrame.new(0, 0, -3)
+						workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, prop.CFrame.Position)
+					elseif charRoot and prop.PrimaryPart then
+						charRoot.CFrame = prop.PrimaryPart.CFrame * CFrame.new(0, 0, -3)
+						workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, prop.PrimaryPart.Position)
+					else
+						dbg("NonRojekPickup", "Cannot move character to prop; check charRoot/prop type: " .. prop.ClassName)
+					end
+
 					local prompt = prop:FindFirstChildWhichIsA("ProximityPrompt")
 					if prompt and prompt.Name == "PickupTalk" then
 						HandleTalkPrompt(prompt)
+					else
+						dbg("NonRojekPickup", "PickupTalk prompt missing or wrong name: " .. tostring(prompt and prompt.Name))
 					end
 				end
 			end
 
+			local function UpdateUIState()
+				local order = GetState("customer_order").current_order
+				dbg("UI", "UpdateUIState | job_state=" .. tostring(GetState("customer_order").job_state) .. " | hasOrder=" .. tostring(order ~= nil) .. " | hasUI=" .. tostring(env.ui.current_order ~= nil))
+				if not order or not env.ui.current_order then return end
+
+				env.ui.current_order.State:Set(GetState("customer_order").job_state or "None")
+				env.ui.current_order.Customer:Set(order.CustomerName or "None")
+				env.ui.current_order.Service:Set(order.ServiceType or "None")
+				env.ui.current_order.Reward:Set(order.LockedFare or 0)
+				env.ui.current_order.Premium:Set(order.IsPremium or order.IsGolden or false)
+			end
+
 			local function ResetCycle(delayTime)
+				dbg("Cycle", "ResetCycle | delay=" .. tostring(delayTime))
 				env.maid:CleanTask("StateSyncConn")
 				env.maid:CleanTask("OrderReadyConn")
 				order_ready = false
+				UpdateUIState()
 				if delayTime then
 					task.wait(delayTime)
 				end
 				cyclefinished = true
+				dbg("Cycle", "cyclefinished set to true")
 			end
 
 			local function cycle()
-				-- Pastikan koneksi lama dibersihkan sebelum membuat yang baru
 				env.maid:CleanTask("StateSyncConn")
+				dbg("Cycle", "Starting new cycle")
+				UpdateUIState()
 
 				local conn = env.signals.StateSync:Connect(function(data)
+					dbg("StateSync", "Received data=" .. tostring(data ~= nil) .. " | JobState=" .. tostring(data and data.JobState))
 					if data and data.JobState then
 						if data.JobState == "OfferPending" then
 							Airflow:Notify({
 								Title = "Farm Info",
 								Content = "Found new order!",
-								Icon = "alert-circle",
+								Icon = "alert-triangle",
 								Type = "Info",
 								Duration = 0.5,
 							})
 
 							local order = data.CurrentOrder
-							local config = GetState("customer_order").config
-							GetState("customer_order").current_order = order
-
-							local shouldDecline = false
-							if order.LockedFare < config.min_reward then
-								shouldDecline = true
-							elseif config.premium_only and not order.IsPremium then
-								shouldDecline = true
-							elseif order.DriverToPickupKm > config.max_pickup_distance then
-								shouldDecline = true
-							elseif order.DeliveryDistanceKm < config.min_delivery_distance or order.DeliveryDistanceKm > config.max_delivery_distance then
-								shouldDecline = true
-							end
-
-							if shouldDecline then
-								pcall(function()
-									storage.Remotes.PlayerAction:InvokeServer("DeclineOffer", {
-										OrderId = order.OrderId
-									})
-								end)
-								Airflow:Notify({
-									Title = "Farm Offer",
-									Content = "Canceled due to ineligibility.",
-									Icon = "alert-circle",
-									Type = "Info",
-									Duration = 1,
-								})
+							if not order then
+								dbg("OfferPending", "CurrentOrder is nil!")
 								ResetCycle(1)
 								return
 							end
 
-							local success = pcall(function()
+							dbg("OfferPending", string.format("OrderId=%s | Fare=%s | Service=%s | PickupKm=%s | DeliveryKm=%s | Premium=%s | Golden=%s",
+								tostring(order.OrderId), tostring(order.LockedFare), tostring(order.ServiceType),
+								tostring(order.DriverToPickupKm), tostring(order.DeliveryDistanceKm),
+								tostring(order.IsPremium), tostring(order.IsGolden)))
+
+							local shouldDecline = false
+							local declineReason = ""
+							local config = GetState("customer_order").config
+							GetState("customer_order").current_order = order
+							GetState("customer_order").job_state = data.JobState
+
+							if order.LockedFare < config.min_reward then
+								shouldDecline = true
+								declineReason = "LockedFare < min_reward (" .. tostring(order.LockedFare) .. " < " .. tostring(config.min_reward) .. ")"
+							elseif config.premium_only and not (order.IsPremium or order.IsGolden) then
+								shouldDecline = true
+								declineReason = "premium_only check failed"
+							elseif order.DriverToPickupKm > config.max_pickup_distance then
+								shouldDecline = true
+								declineReason = "DriverToPickupKm > max_pickup_distance"
+							elseif order.DeliveryDistanceKm < config.min_delivery_distance or order.DeliveryDistanceKm > config.max_delivery_distance then
+								shouldDecline = true
+								declineReason = "DeliveryDistanceKm out of range"
+							end
+
+							if shouldDecline then
+								dbg("OfferPending", "Declining offer -> " .. declineReason)
+								local okDecline, errDecline = pcall(function()
+									storage.Remotes.PlayerAction:InvokeServer("DeclineOffer", {
+										OrderId = order.OrderId
+									})
+								end)
+								if not okDecline then
+									warn("[FarmDebug][DeclineOffer] Error: " .. tostring(errDecline))
+								end
+								Airflow:Notify({
+									Title = "Farm Offer",
+									Content = "Canceled due to ineligibility.",
+									Icon = "alert-triangle",
+									Type = "Info",
+									Duration = 1,
+								})
+								return
+							end
+
+							dbg("OfferPending", "Accepting offer -> OrderId=" .. tostring(order.OrderId))
+							local success, errAccept = pcall(function()
 								storage.Remotes.PlayerAction:InvokeServer("AcceptOffer", {
 									OrderId = order.OrderId
 								})
 							end)
 
 							if not success then
+								warn("[FarmDebug][AcceptOffer] Failed: " .. tostring(errAccept))
 								Airflow:Notify({
 									Title = "Farm Error",
 									Content = "Can't communicate with server.",
@@ -565,16 +682,30 @@ function ToggleFarm(farmType, state)
 								})
 								ResetCycle(1)
 								return
+							else
+								UpdateUIState()
 							end
 
 						elseif data.JobState == "ToPickup" or data.JobState == "ToDropoff" then
-							if data.JobState == "ToPickup" and data.CurrentOrder and data.CurrentOrder.ServiceType ~= "Rojek" then
-								order_ready = false
+							local order = GetState("customer_order").current_order
+							if not order then
+								dbg(data.JobState, "current_order is nil")
+								return
+							end
+							GetState("customer_order").job_state = data.JobState
+							UpdateUIState()
+
+							if data.JobState == "ToPickup" and order.ServiceType ~= "Rojek" and not order_ready and not picking_up then
+								picking_up = true
 								env.maid:CleanTask("OrderReadyConn")
+								dbg("ToPickup", "Waiting for 'Pesanan siap diambil!' notification")
 								local event = storage.Remotes.Notification.OnClientEvent:Connect(function(notifData)
+									dbg("Notification", "Msg=" .. tostring(notifData and notifData.Message))
 									if notifData and notifData.Message == "Pesanan siap diambil!" then
 										env.maid:CleanTask("OrderReadyConn")
 										order_ready = true
+										dbg("ToPickup", "order_ready = true")
+										HandleOrderInteraction(GetState("customer_order"), order)
 									end
 								end)
 								env.maid:GiveTask(event, "OrderReadyConn")
@@ -582,23 +713,52 @@ function ToggleFarm(farmType, state)
 								order_ready = true
 							end
 
-							if GetState("auto_farm").mode == "Slow" then
+							local mode = GetState("auto_farm").mode
+							dbg(data.JobState, "Executing movement | mode=" .. tostring(mode))
+							if mode == "Slow" then
 								MountMotor()
 								SetElement("auto_drive", true)
 							else
 								SetElement("auto_drive", false)
-								local pos = data.JobState == "ToPickup" and data.PickupPosition or data.DropoffPosition
+								local pos = Vector3.zero
+								
+								if data.JobState == "ToPickup" then
+									pos = order.TakePosition or order.PickupPosition
+								elseif data.JobState == "ToDropoff" then
+									pos = order.DropoffPosition 
+								end
+
+								dbg(data.JobState, "Teleporting to " .. tostring(pos))
 								DismountMotor()
-								TeleportCharacter(pos)
+								TeleportCharacter(pos, Vector3.new(0, 3, 0), true, function()
+									if order.ServiceType == "Rojek" then
+										if data.JobState == "ToPickup" then
+											HandleOrderInteraction(GetState("customer_order"), order)
+										elseif data.JobState == "ToDropoff" then
+											ResetMotor()
+										end
+									end
+								end)
 							end
 
 						elseif data.JobState == "AtPickup" then
-							HandleOrderInteraction(data, data.CurrentOrder)
+							local order = GetState("customer_order").current_order
+							if not order then
+								dbg("AtPickup", "current_order is nil")
+								return
+							end
+							GetState("customer_order").job_state = data.JobState
+							HandleOrderInteraction(GetState("customer_order"), order)
 
 						elseif data.JobState == "Cancelled" or data.JobState == "Completed" then
+							dbg(data.JobState, "Job ended -> resetting cycle")
+							GetState("customer_order").job_state = data.JobState
 							ResetCycle(0)
+						else
+							dbg("StateSync", "Unhandled JobState: " .. tostring(data.JobState))
 						end
 					else
+						warn("[FarmDebug][StateSync] Invalid or missing data.JobState")
 						Airflow:Notify({
 							Title = "Farm Warning",
 							Content = "Can't sync state with server.",
@@ -611,12 +771,15 @@ function ToggleFarm(farmType, state)
 				end)
 
 				env.maid:GiveTask(conn, "StateSyncConn")
-
-				local success = pcall(function()
+				SpawnMotor()
+				wait()
+				dbg("SetOnline", "Invoking SetOnline = true")
+				local success, errOnline = pcall(function()
 					return storage.Remotes.PlayerAction:InvokeServer("SetOnline", {Online = true})
 				end)
 
 				if not success then
+					warn("[FarmDebug][SetOnline] Failed: " .. tostring(errOnline))
 					Airflow:Notify({
 						Title = "Farm Error",
 						Content = "Can't communicate with server.",
@@ -625,6 +788,8 @@ function ToggleFarm(farmType, state)
 						Duration = 1,
 					})
 					ResetCycle(1)
+				else
+					dbg("SetOnline", "SetOnline succeeded, waiting StateSync")
 				end
 			end
 
@@ -639,9 +804,26 @@ function ToggleFarm(farmType, state)
 				end
 			end), "farmcycleLoop")
 		else
+			dbg("Stop", "Stopping Rojek farm and cleaning tasks")
 			env.maid:CleanTask("farmcycleLoop")
 			env.maid:CleanTask("StateSyncConn")
 			env.maid:CleanTask("OrderReadyConn")
+			local success, errOnline = pcall(function()
+				return storage.Remotes.PlayerAction:InvokeServer("SetOnline", {Online = false})
+			end)
+
+			if not success then
+				warn("[FarmDebug][SetOnline] Failed: " .. tostring(errOnline))
+				Airflow:Notify({
+					Title = "Farm Error",
+					Content = "Can't communicate with server.",
+					Icon = "alert-triangle",
+					Type = "Error",
+					Duration = 1,
+				})
+			else
+				dbg("SetOnline", "SetOnline succeeded")
+			end
 		end
 	elseif farmType == "Parcel" then
 		if state then
@@ -706,7 +888,7 @@ local function InitUI()
 		Range = { 1, 1000000 },
 		Increment = 1000,
 		Suffix = " (Rp)",
-		CurrentValue = 30000,
+		CurrentValue = GetState("customer_order").config.min_reward,
 		Flag = "MinReward",
 		Callback = function(Value)
 			GetState("customer_order").config.min_reward = Value
@@ -808,6 +990,8 @@ local function InitUI()
 			end
 		end
 	})
+	local currentOrder = farmTab:CreateGroupbox({Name = "Current Order", Side = "Right"})
+	env.ui.current_order = currentOrder:CreateStatuses({"State", "Customer", "Service", "Reward", "Premium"}, {Style = "Row"})
 
 	local spawn = vehicleTab:CreateGroupbox({Name = "Spawn Motor", Side = "Left"})
 	spawn:CreateButton({Name = "Spawn In Front", Callback = function() SpawnMotor() end})
