@@ -149,8 +149,8 @@ local env = {
 		character = {
 			status = "Idle",
 			model = characterModel,
-            root = characterModel and characterModel:FindFirstChild("HumanoidRootPart")
-            humanoid = characterModel and characterModel:FindFirstChild("Humanoid")
+            root = characterModel and characterModel:FindFirstChild("HumanoidRootPart"),
+            humanoid = characterModel and characterModel:FindFirstChild("Humanoid"),
 			last_pos = characterModel and characterModel.PrimaryPart and characterModel.PrimaryPart.Position or Vector3.new(0, 0, 0),
 		},
 		phone = {
@@ -247,7 +247,7 @@ function TeleportCharacter(pos, offset)
 
 	if dist < env.constants.max_travel_distance then
 		charState.status = "Teleporting"
-		primaryPart.CFrame = CFrame.new(targetPos)
+		root.CFrame = CFrame.new(targetPos)
 		task.wait()
 		charState.status = "Idle"
 	else
@@ -432,34 +432,26 @@ function ToggleFarm(farmType, state)
 	if farmType == "Rojek" then
 		if state then
 			local cyclefinished = true
-            local order_ready = false
+			local order_ready = false
 			local timer = 0
 
 			local function HandleOrderInteraction(data, order)
 				local function FindOwnerProp(folder)
-					local prop = nil
 					for _, v in pairs(folder:GetChildren()) do
-						if v:GetAttribute("OwnerUserId") and v:GetAttribute("OwnerUserId") == player.UserId then
-							prop = v
-							break
+						if v:GetAttribute("OwnerUserId") == player.UserId then
+							return v
 						end
 					end
-
-					return prop
+					return nil
 				end
 
 				local function HandleTalkPrompt(prompt)
 					if not prompt then return end
-					storage.Remotes.Dialogue.OnClientEvent:Once(function(data)
-						if data and data.Id then
-							storage.Remotes.Dialogue:FireServer(
-								"Choose",
-								data.Id,
-								"take"
-							)
+					storage.Remotes.Dialogue.OnClientEvent:Once(function(dlgData)
+						if dlgData and dlgData.Id then
+							storage.Remotes.Dialogue:FireServer("Choose", dlgData.Id, "take")
 						end
 					end)
-
 					fireproximityprompt(prompt)
 				end
 
@@ -469,31 +461,30 @@ function ToggleFarm(farmType, state)
 						if not customer then return end
 
 						ResetMotor()
-						local root = customer.HumanoidRootPart
-						if root then
-							GetState("character").root.CFrame = root.CFrame * CFrame.new(0,0,-3)
+						local root = customer:FindFirstChild("HumanoidRootPart")
+						if root and GetState("character").root then
+							GetState("character").root.CFrame = root.CFrame * CFrame.new(0, 0, -3)
 							workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, root.CFrame.Position)
-							root = root:FindFirstChildWhichIsA("ProximityPrompt")
-							if root and root.Name == "PickupTalk" then
-								HandleTalkPrompt(root)
+							local prompt = root:FindFirstChildWhichIsA("ProximityPrompt")
+							if prompt and prompt.Name == "PickupTalk" then
+								HandleTalkPrompt(prompt)
 							end
 						end
 					end
 				else
-                    local max_wait = 360
-                    local count = 0
-                    if not order_ready then
-                      while not order_ready do
-                        if max_wait == count then return end
-                        count += 1
-                        wait(1)
-                      end
-                    end
+					local max_wait = 360
+					local count = 0
+					while not order_ready do
+						if count >= max_wait then return end
+						count += 1
+						task.wait(1)
+					end
+
 					local prop = FindOwnerProp(workspace.RojekRuntime.OrderProps)
 					if not prop then return end
 
-                    GetState("character").root.CFrame = prop.CFrame * CFrame.new(0,0,-3)
-				    workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, prop.CFrame.Position)
+					GetState("character").root.CFrame = prop.CFrame * CFrame.new(0, 0, -3)
+					workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, prop.CFrame.Position)
 					local prompt = prop:FindFirstChildWhichIsA("ProximityPrompt")
 					if prompt and prompt.Name == "PickupTalk" then
 						HandleTalkPrompt(prompt)
@@ -501,11 +492,23 @@ function ToggleFarm(farmType, state)
 				end
 			end
 
+			local function ResetCycle(delayTime)
+				env.maid:CleanTask("StateSyncConn")
+				env.maid:CleanTask("OrderReadyConn")
+				order_ready = false
+				if delayTime then
+					task.wait(delayTime)
+				end
+				cyclefinished = true
+			end
+
 			local function cycle()
-				local conn 
-				conn = env.signals.StateSync:Connect(function(data)
+				-- Pastikan koneksi lama dibersihkan sebelum membuat yang baru
+				env.maid:CleanTask("StateSyncConn")
+
+				local conn = env.signals.StateSync:Connect(function(data)
 					if data and data.JobState then
-						if data.JobState == "OfferPending" then	
+						if data.JobState == "OfferPending" then
 							Airflow:Notify({
 								Title = "Farm Info",
 								Content = "Found new order!",
@@ -513,23 +516,28 @@ function ToggleFarm(farmType, state)
 								Type = "Info",
 								Duration = 0.5,
 							})
-							GetState("customer_order").current_order = data.CurrentOrder
-							local shouldDecline = false
 
-							if data.CurrentOrder.LockedFare < GetState("customer_order").config.min_reward then
+							local order = data.CurrentOrder
+							local config = GetState("customer_order").config
+							GetState("customer_order").current_order = order
+
+							local shouldDecline = false
+							if order.LockedFare < config.min_reward then
 								shouldDecline = true
-							elseif GetState("customer_order").config.premium_only and not data.CurrentOrder.IsPremium then
+							elseif config.premium_only and not order.IsPremium then
 								shouldDecline = true
-							elseif data.CurrentOrder.DriverToPickupKm > GetState("customer_order").config.max_pickup_distance then
+							elseif order.DriverToPickupKm > config.max_pickup_distance then
 								shouldDecline = true
-							elseif data.CurrentOrder.DeliveryDistanceKm < GetState("customer_order").config.min_delivery_distance or data.CurrentOrder.DeliveryDistanceKm > GetState("customer_order").config.max_delivery_distance then
+							elseif order.DeliveryDistanceKm < config.min_delivery_distance or order.DeliveryDistanceKm > config.max_delivery_distance then
 								shouldDecline = true
 							end
 
 							if shouldDecline then
-								storage.Remotes.PlayerAction.InvokeServer("DeclineOffer", {
-									["OrderId"] = data.CurrentOrder.OrderId
-								})
+								pcall(function()
+									storage.Remotes.PlayerAction:InvokeServer("DeclineOffer", {
+										OrderId = order.OrderId
+									})
+								end)
 								Airflow:Notify({
 									Title = "Farm Offer",
 									Content = "Canceled due to ineligibility.",
@@ -537,18 +545,16 @@ function ToggleFarm(farmType, state)
 									Type = "Info",
 									Duration = 1,
 								})
-								wait(1)
-								cyclefinished = true
-								conn:Disconnect()
+								ResetCycle(1)
 								return
 							end
-							
+
 							local success = pcall(function()
-								storage.Remotes.PlayerAction.InvokeServer("AcceptOffer", {
-									OrderId = data.CurrentOrder.OrderId
+								storage.Remotes.PlayerAction:InvokeServer("AcceptOffer", {
+									OrderId = order.OrderId
 								})
 							end)
-								
+
 							if not success then
 								Airflow:Notify({
 									Title = "Farm Error",
@@ -557,23 +563,24 @@ function ToggleFarm(farmType, state)
 									Type = "Error",
 									Duration = 1,
 								})
-								wait(1)
-								cyclefinished = true
-								conn:Disconnect()
+								ResetCycle(1)
 								return
 							end
+
 						elseif data.JobState == "ToPickup" or data.JobState == "ToDropoff" then
-                            if data.JobState == "ToPickup" and data.CurrentOrder and data.CurrentOrder.ServiceType ~= "Rojek" then
-                                local event
-                                event = storage.Remotes.Notification.OnClientEvent:Connect(function(data)
-                                if data and data.Message == "Pesanan siap diambil!" then
-                                      event:Disconnect()
-                                      order_ready = true
-                                    end
-                                end)
-                            else
-                                order_ready = true
-                            end
+							if data.JobState == "ToPickup" and data.CurrentOrder and data.CurrentOrder.ServiceType ~= "Rojek" then
+								order_ready = false
+								env.maid:CleanTask("OrderReadyConn")
+								local event = storage.Remotes.Notification.OnClientEvent:Connect(function(notifData)
+									if notifData and notifData.Message == "Pesanan siap diambil!" then
+										env.maid:CleanTask("OrderReadyConn")
+										order_ready = true
+									end
+								end)
+								env.maid:GiveTask(event, "OrderReadyConn")
+							else
+								order_ready = true
+							end
 
 							if GetState("auto_farm").mode == "Slow" then
 								MountMotor()
@@ -584,11 +591,12 @@ function ToggleFarm(farmType, state)
 								DismountMotor()
 								TeleportCharacter(pos)
 							end
+
 						elseif data.JobState == "AtPickup" then
 							HandleOrderInteraction(data, data.CurrentOrder)
+
 						elseif data.JobState == "Cancelled" or data.JobState == "Completed" then
-							conn:Disconnect()
-							cyclefinished = true
+							ResetCycle(0)
 						end
 					else
 						Airflow:Notify({
@@ -598,13 +606,13 @@ function ToggleFarm(farmType, state)
 							Type = "Warning",
 							Duration = 1,
 						})
-						wait(1)
-						cyclefinished = true
-						return
+						ResetCycle(1)
 					end
 				end)
 
-				local success, _ = pcall(function()  
+				env.maid:GiveTask(conn, "StateSyncConn")
+
+				local success = pcall(function()
 					return storage.Remotes.PlayerAction:InvokeServer("SetOnline", {Online = true})
 				end)
 
@@ -616,9 +624,7 @@ function ToggleFarm(farmType, state)
 						Type = "Error",
 						Duration = 1,
 					})
-					wait(1)
-					cyclefinished = true
-					return
+					ResetCycle(1)
 				end
 			end
 
@@ -626,7 +632,7 @@ function ToggleFarm(farmType, state)
 				timer += dt
 				if timer < env.constants.state_update then return end
 				timer = 0
-				
+
 				if cyclefinished then
 					cyclefinished = false
 					cycle()
@@ -634,6 +640,8 @@ function ToggleFarm(farmType, state)
 			end), "farmcycleLoop")
 		else
 			env.maid:CleanTask("farmcycleLoop")
+			env.maid:CleanTask("StateSyncConn")
+			env.maid:CleanTask("OrderReadyConn")
 		end
 	elseif farmType == "Parcel" then
 		if state then
