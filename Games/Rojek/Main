@@ -5,7 +5,7 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-print("V1.04")
+print("V1.041")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local VirtualInputManager = game:GetService("VirtualInputManager")
@@ -513,8 +513,7 @@ function ToggleFarm(farmType, state)
 							charRoot.CFrame = root.CFrame * CFrame.new(0, 0, -3)
 
 							dbg("RojekPickup", "Resetting motor before moving to customer")
-							ResetMotor()
-							wait()
+						    
 							workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, root.CFrame.Position)
 							local prompt = root:FindFirstChildWhichIsA("ProximityPrompt")
 							if prompt and prompt.Name == "PickupTalk" then
@@ -522,6 +521,7 @@ function ToggleFarm(farmType, state)
 							else
 								dbg("RojekPickup", "PickupTalk prompt missing or wrong name: " .. tostring(prompt and prompt.Name))
 							end
+                            ResetMotor()
 						else
 							dbg("RojekPickup", "Missing customer root (" .. tostring(root) .. ") or charRoot (" .. tostring(charRoot) .. ")")
 						end
@@ -706,7 +706,6 @@ function ToggleFarm(farmType, state)
 										env.maid:CleanTask("OrderReadyConn")
 										order_ready = true
 										dbg("ToPickup", "order_ready = true")
-										HandleOrderInteraction(GetState("customer_order"), order)
 									end
 								end)
 								env.maid:GiveTask(event, "OrderReadyConn")
@@ -731,9 +730,15 @@ function ToggleFarm(farmType, state)
 
 								dbg(data.JobState, "Teleporting to " .. tostring(pos))
 								DismountMotor()
+                                wait()
 								TeleportCharacter(pos, Vector3.new(0, 3, 0), true, function()
 									if data.JobState == "ToPickup" then
-										HandleOrderInteraction(GetState("customer_order"), order)
+                                        if order.ServiceType == "Rojek" then
+								            HandleOrderInteraction(GetState("customer_order"), order)
+                                        else
+                                            if not order_ready then repeat task.wait(1) until order_ready == true end
+                                            HandleOrderInteraction(GetState("customer_order"), order)
+                                        end
 									elseif data.JobState == "ToDropoff" then
 										if order.ServiceType == "Rojek" then
 											ResetMotor()
