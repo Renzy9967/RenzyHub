@@ -5,7 +5,7 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-print("V1.046")
+print("V1.05")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local VirtualInputManager = game:GetService("VirtualInputManager")
@@ -75,6 +75,8 @@ function Maid:CleanTask(key)
 		task:Destroy()
 	elseif type(task) == "function" then
 		task()
+	elseif type(task) == "table" and type(task.Disconnect) == "function" then
+		task:Disconnect()
 	elseif type(task) == "table" and type(task.Destroy) == "function" then
 		task:Destroy()
 	end
@@ -110,6 +112,13 @@ local env = {
 		auto_farm = {
 			settings = {
 				farm_type = "AutoDrive",
+				service_type = "Rojek",
+				rojek_subtypes = {
+					Rojek = true,
+					Romart = true,
+					Rofood = true,
+					Rosend = true,
+				},
 			},
 			status = "None",
 			mode = "Slow",
@@ -213,6 +222,11 @@ local visualTab = Window:CreateTab({Name = "Visual", Icon = "eye"})
 local panicTab = Window:CreateTab({Name = "Panic", Icon = "shield-alert"})
 local settingsTab = Window:CreateTab({Name = "Settings", Icon = "settings"})
 
+local roadGraphModule
+pcall(function()
+	roadGraphModule = require(storage:WaitForChild("Shared"):WaitForChild("RoadGraph"))
+end)
+
 --[[for _, module in pairs(client:GetChildren()) do
 	if module:IsA("ModuleScript") then
 		env.controllers[module.Name] = require(module)
@@ -234,86 +248,154 @@ function SetElement(name, value, tone)
 	end
 end
 
-function TeleportCharacter(pos, offset, pending, callback)
-	if not pos then return end
+local safeTeleportQueue = 0
 
+function SafeTeleport(pos, offset, pending, callback)
 	if typeof(pos) ~= "Vector3" then
-		warn("[TeleportCharacter] Invalid pos type:", typeof(pos), pos)
+		warn("[SafeTeleport] Invalid pos type:", typeof(pos), pos)
 		return
 	end
-	if offset then
-		if offset ~= nil and typeof(offset) ~= "Vector3" then
-			warn("[TeleportCharacter] Invalid offset type:", typeof(offset), offset)
-			offset = Vector3.zero
+
+	local finalOffset = Vector3.zero
+	if offset ~= nil then
+		if typeof(offset) == "Vector3" then
+			finalOffset = offset
+		else
+			warn("[SafeTeleport] Invalid offset type:", typeof(offset), offset)
 		end
-	end 
+	end
 
 	local charState = GetState("character")
-	if not charState or charState.status ~= "Idle" then
-		if pending then 
-			repeat task.wait(1) until GetState("character").status == "Idle"
+	if not charState then return end
+
+	if charState.status ~= "Idle" then
+		if pending then
+			safeTeleportQueue += 1
+			local waitElapsed = 0
+			repeat
+				task.wait(0.1)
+				waitElapsed += 0.1
+				charState = GetState("character")
+			until not charState or charState.status == "Idle" or waitElapsed >= 30
+			safeTeleportQueue = math.max(0, safeTeleportQueue - 1)
+		else
+			return
 		end
-		return 
 	end
 
-	local root = charState.root
-	if not root then return end
+	charState = GetState("character")
+	local root = charState and charState.root
+	if not root or not root.Parent or charState.status ~= "Idle" then
+		return
+	end
 
-	local targetPos = pos + (offset or Vector3.zero)
-	local dist = (root.Position - targetPos).Magnitude
+	charState.status = "Teleporting"
+	env.maid:CleanTask("SafeTeleportLoop")
+	env.maid:CleanTask("SafeTeleportBodyVel")
 
-	if dist < env.constants.max_travel_distance then
-		charState.status = "Teleporting"
-		root.CFrame = CFrame.new(targetPos)
-		task.wait()
-		charState.status = "Idle"
-	else
-		charState.status = "Traveling"
-		local speed = env.constants.max_travelSpeed
+	local bodyVel = Instance.new("BodyVelocity")
+	bodyVel.Velocity = Vector3.zero
+	bodyVel.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+	bodyVel.Parent = root
+	env.maid:GiveTask(bodyVel, "SafeTeleportBodyVel")
 
-		local bodyVel = Instance.new("BodyVelocity")
-		bodyVel.Velocity = Vector3.zero
-		bodyVel.MaxForce = Vector3.new(9e9, 9e9, 9e9)
-		bodyVel.Parent = root
-		env.maid:GiveTask(bodyVel, "TravelBodyVel")
+	local targetPos = pos + finalOffset
+	local waypoints = {}
 
-		local travelConn
-		travelConn = RunService.Heartbeat:Connect(function(dt)
-			if not root or charState.status ~= "Traveling" then
-				env.maid:CleanTask("TravelLoop")
-				env.maid:CleanTask("TravelBodyVel")
-				charState.status = "Idle"
-				return
-			end
-
-			local currentPos = root.Position
-			local diff = targetPos - currentPos
-			local remainingDist = diff.Magnitude
-
-			if remainingDist <= (speed * dt) or remainingDist < 2 then
-				root.CFrame = CFrame.new(targetPos)
-				env.maid:CleanTask("TravelLoop")
-				env.maid:CleanTask("TravelBodyVel")
-				charState.status = "Idle"
-				if callback then
-					callback()
+	if roadGraphModule and roadGraphModule.ComputeRouteToPosition then
+		local okRoute, routeData = pcall(roadGraphModule.ComputeRouteToPosition, root.Position, pos)
+		if okRoute and routeData and routeData.Success and type(routeData.Waypoints) == "table" and #routeData.Waypoints > 0 then
+			for _, wp in ipairs(routeData.Waypoints) do
+				if typeof(wp) == "Vector3" then
+					local lanePoint = wp
+					if roadGraphModule.DistanceFromRoad and roadGraphModule.FindSafeRecoveryCFrame then
+						local okDist, distRoad = pcall(roadGraphModule.DistanceFromRoad, wp)
+						if okDist and type(distRoad) == "number" and distRoad > 6 then
+							local okRec, recCf = pcall(roadGraphModule.FindSafeRecoveryCFrame, wp)
+							if okRec and typeof(recCf) == "CFrame" then
+								lanePoint = recCf.Position
+							end
+						end
+					end
+					table.insert(waypoints, Vector3.new(lanePoint.X, lanePoint.Y + finalOffset.Y, lanePoint.Z))
 				end
-				return
 			end
-
-			local step = diff.Unit * (speed * dt)
-			local nextPos = currentPos + step
-			root.CFrame = CFrame.lookAt(nextPos, targetPos)
-		end)
-
-		env.maid:GiveTask(travelConn, "TravelLoop")
+		end
 	end
+
+	if #waypoints == 0 or (waypoints[#waypoints] - targetPos).Magnitude > 1 then
+		table.insert(waypoints, targetPos)
+	end
+
+	local stepIndex = 1
+	local stepMaxDist = math.max(12, math.min(env.constants.max_travel_distance or 149, 45))
+	local finished = false
+
+	local function finishTeleport(runCallback)
+		if finished then return end
+		finished = true
+		env.maid:CleanTask("SafeTeleportLoop")
+		env.maid:CleanTask("SafeTeleportBodyVel")
+		if GetState("character") then
+			GetState("character").status = "Idle"
+		end
+		if runCallback and callback then
+			task.spawn(callback)
+		end
+	end
+
+	local conn
+	conn = RunService.Heartbeat:Connect(function()
+		if finished then return end
+		local currentChar = GetState("character")
+		local currentRoot = currentChar and currentChar.root
+		if not currentRoot or not currentRoot.Parent or currentChar.status ~= "Teleporting" then
+			finishTeleport(false)
+			return
+		end
+
+		local wp = waypoints[stepIndex]
+		if not wp then
+			root.CFrame = CFrame.new(targetPos)
+			finishTeleport(true)
+			return
+		end
+
+		local delta = wp - currentRoot.Position
+		local dist = delta.Magnitude
+		if dist <= 3 then
+			root.CFrame = CFrame.new(wp.X, wp.Y, wp.Z)
+			stepIndex += 1
+			if stepIndex > #waypoints then
+				root.CFrame = CFrame.new(targetPos)
+				finishTeleport(true)
+			end
+			return
+		end
+
+		local nextPos
+		if dist > stepMaxDist then
+			nextPos = currentRoot.Position + delta.Unit * stepMaxDist
+		else
+			nextPos = wp
+		end
+
+		root.CFrame = CFrame.lookAt(nextPos, wp)
+	end)
+
+	env.maid:GiveTask(conn, "SafeTeleportLoop")
+end
+
+function TeleportCharacter(pos, offset, pending, callback)
+	SafeTeleport(pos, offset, pending, callback)
 end
 
 function CancelTravel()
 	local charState = GetState("character")
 	env.maid:CleanTask("TravelLoop")
 	env.maid:CleanTask("TravelBodyVel")
+	env.maid:CleanTask("SafeTeleportLoop")
+	env.maid:CleanTask("SafeTeleportBodyVel")
 	if charState then
 		charState.status = "Idle"
 	end
@@ -445,8 +527,9 @@ function MountMotor()
 	local motor = FindOwnMotor()
 	if motor then
 		local seat = motor:FindFirstChild("DriverSeat")
-		if seat and seat.DriverSeat then
-		    motor.DriverSeat:Sit(GetState("character").humanoid)
+		local hum = GetState("character") and GetState("character").humanoid
+		if seat and hum and (seat:IsA("VehicleSeat") or seat:IsA("Seat")) then
+		    seat:Sit(hum)
 		end
 	end
 end
@@ -458,123 +541,179 @@ function ToggleFarm(farmType, state)
 
 	if farmType == "Rojek" then
 		if state then
-			dbg("Init", "Rojek farm started | mode=" .. tostring(GetState("auto_farm") and GetState("auto_farm").mode))
+			local autoFarmState = GetState("auto_farm")
+			local serviceType = (autoFarmState and autoFarmState.settings and autoFarmState.settings.service_type) or "Rojek"
+			if serviceType == "RoBox" then
+				dbg("Init", "RoBox service is currently in development")
+				Airflow:Notify({
+					Title = "Farm Info",
+					Content = "RoBox is still in development.",
+					Icon = "alert-triangle",
+					Type = "Info",
+					Duration = 2,
+				})
+				if autoFarmState then
+					autoFarmState.toggle = false
+				end
+				return
+			end
+
+			dbg("Init", "Rojek farm started | mode=" .. tostring(autoFarmState and autoFarmState.mode))
 			local cyclefinished = true
 			local order_ready = false
 			local picking_up = false
+			local handling_interaction = false
+			local last_handled_key = nil
 			local timer = 0
+			local stuckTimer = 0
+			local lastStuckPos = nil
+
+			local function HasTakeOption(dlgData)
+				if not dlgData or type(dlgData.Options) ~= "table" then
+					return true
+				end
+				for _, opt in ipairs(dlgData.Options) do
+					if type(opt) == "table" and opt.Id == "take" then
+						return true
+					end
+				end
+				return false
+			end
 
 			local function HandleOrderInteraction(data, order)
-				dbg("Interact", "Enter HandleOrderInteraction | JobState=" .. tostring(data and data.job_state) .. " | ServiceType=" .. tostring(order and order.ServiceType))
+				if handling_interaction then
+					dbg("Interact", "Already handling interaction, skipping duplicate")
+					return
+				end
+				handling_interaction = true
 
-				local function FindOwnerProp(folder)
-					if not folder then
-						dbg("FindProp", "Folder is nil")
+				local ok, err = pcall(function()
+					dbg("Interact", "Enter HandleOrderInteraction | JobState=" .. tostring(data and data.job_state) .. " | ServiceType=" .. tostring(order and order.ServiceType))
+
+					local function FindOwnerProp(folder)
+						if not folder then
+							dbg("FindProp", "Folder is nil")
+							return nil
+						end
+						for _, v in pairs(folder:GetChildren()) do
+							if v:GetAttribute("OwnerUserId") == player.UserId then
+								dbg("FindProp", "Found owned prop: " .. v:GetFullName())
+								return v
+							end
+						end
+						dbg("FindProp", "No owned prop in " .. folder:GetFullName())
 						return nil
 					end
-					for _, v in pairs(folder:GetChildren()) do
-						if v:GetAttribute("OwnerUserId") == player.UserId then
-							dbg("FindProp", "Found owned prop: " .. v:GetFullName())
-							return v
-						end
-					end
-					dbg("FindProp", "No owned prop in " .. folder:GetFullName())
-					return nil
-				end
 
-				local function HandleTalkPrompt(prompt)
-					if not prompt then
-						dbg("TalkPrompt", "Prompt is nil")
-						return
-					end
-					dbg("TalkPrompt", "Connecting Dialogue.OnClientEvent:Once & firing prompt: " .. prompt:GetFullName())
-					local event
-                    event = storage.Remotes.Dialogue.OnClientEvent:Connect(function(dlgData)
-						dbg("Dialogue", "Received Id=" .. tostring(dlgData and dlgData.Id))
-						if dlgData and dlgData.Id then
-                            event:Disconnect()
-                            env.maid:CleanTask("DialogueEventConn")
-							VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.One, false, game)
-							task.wait(0.05)
-							VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.One, false, game)
-							--storage.Remotes.Dialogue:FireServer("Choose", dlgData.Id, "take")
-							dbg("Dialogue", "Sent Choose/'take' for Id=" .. tostring(dlgData.Id))
-						end
-					end)
-                    env.maid:GiveTask(event, "DialogueEventConn")
-					fireproximityprompt(prompt)
-				end
-
-				if order.ServiceType == "Rojek" then
-					if data.job_state == "AtPickup" or data.job_state == "ToPickup" then
-						local customersFolder = workspace:FindFirstChild("RojekRuntime") and workspace.RojekRuntime:FindFirstChild("Customers")
-						local customer = FindOwnerProp(customersFolder)
-						if not customer then
-							dbg("RojekPickup", "Customer not found")
+					local function HandleTalkPrompt(prompt)
+						if not prompt then
+							dbg("TalkPrompt", "Prompt is nil")
 							return
 						end
-
-						local root = customer:FindFirstChild("HumanoidRootPart")
-						local charRoot = GetState("character") and GetState("character").root
-						if root and charRoot then
-							charRoot.CFrame = root.CFrame * CFrame.new(0, 0, -3)
-
-							dbg("RojekPickup", "Resetting motor before moving to customer")
-						    
-							workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, root.CFrame.Position)
-							local prompt = root:FindFirstChildWhichIsA("ProximityPrompt")
-							if prompt then
-								HandleTalkPrompt(prompt)
-							else
-								dbg("RojekPickup", "PickupTalk prompt missing or wrong name: " .. tostring(prompt and prompt.Name))
+						dbg("TalkPrompt", "Connecting Dialogue.OnClientEvent & firing prompt: " .. prompt:GetFullName())
+						local handledDlg = false
+						local event
+						event = storage.Remotes.Dialogue.OnClientEvent:Connect(function(dlgData)
+							if handledDlg then return end
+							dbg("Dialogue", "Received Id=" .. tostring(dlgData and dlgData.Id))
+							if dlgData and dlgData.Id ~= nil and HasTakeOption(dlgData) then
+								handledDlg = true
+								if event then
+									event:Disconnect()
+								end
+								env.maid:CleanTask("DialogueEventConn")
+								VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.One, false, game)
+								task.wait(0.05)
+								VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.One, false, game)
+								dbg("Dialogue", "Triggered option 1 ('take') for Id=" .. tostring(dlgData.Id))
 							end
-                            ResetMotor()
-						else
-							dbg("RojekPickup", "Missing customer root (" .. tostring(root) .. ") or charRoot (" .. tostring(charRoot) .. ")")
+						end)
+						env.maid:GiveTask(event, "DialogueEventConn")
+						fireproximityprompt(prompt)
+						task.delay(8, function()
+							if not handledDlg then
+								env.maid:CleanTask("DialogueEventConn")
+							end
+						end)
+					end
+
+					if order.ServiceType == "Rojek" then
+						if data.job_state == "AtPickup" or data.job_state == "ToPickup" then
+							local customersFolder = workspace:FindFirstChild("RojekRuntime") and workspace.RojekRuntime:FindFirstChild("Customers")
+							local customer = FindOwnerProp(customersFolder)
+							if not customer then
+								dbg("RojekPickup", "Customer not found")
+								return
+							end
+
+							local root = customer:FindFirstChild("HumanoidRootPart")
+							local charRoot = GetState("character") and GetState("character").root
+							if root and charRoot then
+								charRoot.CFrame = root.CFrame * CFrame.new(0, 0, -3)
+								workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, root.CFrame.Position)
+								local prompt = root:FindFirstChildWhichIsA("ProximityPrompt")
+								if prompt then
+									HandleTalkPrompt(prompt)
+								else
+									dbg("RojekPickup", "PickupTalk prompt missing or wrong name: " .. tostring(prompt and prompt.Name))
+								end
+								if GetState("auto_farm").mode == "Fast" then
+									dbg("RojekPickup", "Resetting motor after picking up customer")
+									ResetMotor()
+								end
+							else
+								dbg("RojekPickup", "Missing customer root (" .. tostring(root) .. ") or charRoot (" .. tostring(charRoot) .. ")")
+							end
 						end
-					end
-				else
-					local max_wait = 360
-					local count = 0
-					if not order_ready then
-						dbg("NonRojekWait", "Waiting for order_ready (max " .. max_wait .. "s)")
-					end
-					while not order_ready do
-						if count >= max_wait then
-							dbg("NonRojekWait", "Timed out waiting for order_ready")
+					else
+						local max_wait = 360
+						local count = 0
+						if not order_ready then
+							dbg("NonRojekWait", "Waiting for order_ready (max " .. max_wait .. "s)")
+						end
+						while not order_ready and GetState("auto_farm").toggle do
+							if count >= max_wait then
+								dbg("NonRojekWait", "Timed out waiting for order_ready")
+								return
+							end
+							count += 1
+							if count % 10 == 0 then
+								dbg("NonRojekWait", "Still waiting... elapsed=" .. count .. "s")
+							end
+							task.wait(1)
+						end
+						if not GetState("auto_farm").toggle then return end
+
+						local propsFolder = workspace:FindFirstChild("RojekRuntime") and workspace.RojekRuntime:FindFirstChild("OrderProps")
+						local prop = FindOwnerProp(propsFolder)
+						if not prop then
+							dbg("NonRojekPickup", "OrderProp not found")
 							return
 						end
-						count += 1
-						if count % 10 == 0 then
-							dbg("NonRojekWait", "Still waiting... elapsed=" .. count .. "s")
+
+						local charRoot = GetState("character") and GetState("character").root
+						if charRoot and prop:IsA("BasePart") then
+							charRoot.CFrame = prop.CFrame * CFrame.new(0, 0, -3)
+							workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, prop.CFrame.Position)
+						elseif charRoot and prop.PrimaryPart then
+							charRoot.CFrame = prop.PrimaryPart.CFrame * CFrame.new(0, 0, -3)
+							workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, prop.PrimaryPart.Position)
+						else
+							dbg("NonRojekPickup", "Cannot move character to prop; check charRoot/prop type: " .. prop.ClassName)
 						end
-						task.wait(1)
-					end
 
-					local propsFolder = workspace:FindFirstChild("RojekRuntime") and workspace.RojekRuntime:FindFirstChild("OrderProps")
-					local prop = FindOwnerProp(propsFolder)
-					if not prop then
-						dbg("NonRojekPickup", "OrderProp not found")
-						return
+						local prompt = prop:FindFirstChildWhichIsA("ProximityPrompt")
+						if prompt and prompt.Name == "PickupTalk" then
+							HandleTalkPrompt(prompt)
+						else
+							dbg("NonRojekPickup", "PickupTalk prompt missing or wrong name: " .. tostring(prompt and prompt.Name))
+						end
 					end
+				end)
 
-					local charRoot = GetState("character") and GetState("character").root
-					if charRoot and prop:IsA("BasePart") then
-						charRoot.CFrame = prop.CFrame * CFrame.new(0, 0, -3)
-						workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, prop.CFrame.Position)
-					elseif charRoot and prop.PrimaryPart then
-						charRoot.CFrame = prop.PrimaryPart.CFrame * CFrame.new(0, 0, -3)
-						workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, prop.PrimaryPart.Position)
-					else
-						dbg("NonRojekPickup", "Cannot move character to prop; check charRoot/prop type: " .. prop.ClassName)
-					end
-
-					local prompt = prop:FindFirstChildWhichIsA("ProximityPrompt")
-					if prompt and prompt.Name == "PickupTalk" then
-						HandleTalkPrompt(prompt)
-					else
-						dbg("NonRojekPickup", "PickupTalk prompt missing or wrong name: " .. tostring(prompt and prompt.Name))
-					end
+				handling_interaction = false
+				if not ok then
+					warn("[FarmDebug][HandleOrderInteraction] Error: " .. tostring(err))
 				end
 			end
 
@@ -594,7 +733,12 @@ function ToggleFarm(farmType, state)
 				dbg("Cycle", "ResetCycle | delay=" .. tostring(delayTime))
 				env.maid:CleanTask("StateSyncConn")
 				env.maid:CleanTask("OrderReadyConn")
+				env.maid:CleanTask("DialogueEventConn")
 				order_ready = false
+				picking_up = false
+				last_handled_key = nil
+				stuckTimer = 0
+				lastStuckPos = nil
 				UpdateUIState()
 				if delayTime then
 					task.wait(delayTime)
@@ -635,19 +779,23 @@ function ToggleFarm(farmType, state)
 							local shouldDecline = false
 							local declineReason = ""
 							local config = GetState("customer_order").config
+							local allowedSubtypes = GetState("auto_farm").settings.rojek_subtypes
 							GetState("customer_order").current_order = order
 							GetState("customer_order").job_state = data.JobState
 
-							if order.LockedFare < config.min_reward then
+							if allowedSubtypes and allowedSubtypes[order.ServiceType] == false then
+								shouldDecline = true
+								declineReason = "ServiceType not enabled: " .. tostring(order.ServiceType)
+							elseif (order.LockedFare or 0) < config.min_reward then
 								shouldDecline = true
 								declineReason = "LockedFare < min_reward (" .. tostring(order.LockedFare) .. " < " .. tostring(config.min_reward) .. ")"
 							elseif config.premium_only and not (order.IsPremium or order.IsGolden) then
 								shouldDecline = true
 								declineReason = "premium_only check failed"
-							elseif order.DriverToPickupKm > config.max_pickup_distance then
+							elseif (order.DriverToPickupKm or 0) > config.max_pickup_distance then
 								shouldDecline = true
 								declineReason = "DriverToPickupKm > max_pickup_distance"
-							elseif order.DeliveryDistanceKm < config.min_delivery_distance or order.DeliveryDistanceKm > config.max_delivery_distance then
+							elseif (order.DeliveryDistanceKm or 0) < config.min_delivery_distance or (order.DeliveryDistanceKm or 0) > config.max_delivery_distance then
 								shouldDecline = true
 								declineReason = "DeliveryDistanceKm out of range"
 							end
@@ -694,84 +842,118 @@ function ToggleFarm(farmType, state)
 								UpdateUIState()
 							end
 
-						elseif data.JobState == "ToPickup" or data.JobState == "ToDropoff" then
-							local order = GetState("customer_order").current_order
+						elseif data.JobState == "ToPickup" then
+							local order = GetState("customer_order").current_order or data.CurrentOrder
 							if not order then
-								dbg(data.JobState, "current_order is nil")
+								dbg("ToPickup", "current_order is nil")
 								return
 							end
+							GetState("customer_order").current_order = order
 							GetState("customer_order").job_state = data.JobState
 							UpdateUIState()
 
-							if data.JobState == "ToPickup" and order.ServiceType ~= "Rojek" and not order_ready and not picking_up then
+							if order.ServiceType == "Rojek" then
+								order_ready = true
+							elseif not order_ready and not picking_up then
 								picking_up = true
 								env.maid:CleanTask("OrderReadyConn")
 								dbg("ToPickup", "Waiting for 'Pesanan siap diambil!' notification")
-								local event 
-                                event = storage.Remotes.Notification.OnClientEvent:Connect(function(notifData)
+								local event
+								event = storage.Remotes.Notification.OnClientEvent:Connect(function(notifData)
 									dbg("Notification", "Msg=" .. tostring(notifData and notifData.Message))
 									if notifData and notifData.Message == "Pesanan siap diambil!" then
-										event:Disconnect()
-                                        env.maid:CleanTask("OrderReadyConn")
+										if event then
+											event:Disconnect()
+										end
+										env.maid:CleanTask("OrderReadyConn")
 										order_ready = true
 										dbg("ToPickup", "order_ready = true")
 									end
 								end)
 								env.maid:GiveTask(event, "OrderReadyConn")
-							else
-								order_ready = true
 							end
 
 							local mode = GetState("auto_farm").mode
-							dbg(data.JobState, "Executing movement | mode=" .. tostring(mode))
+							dbg("ToPickup", "Executing movement | mode=" .. tostring(mode))
 							if mode == "Slow" then
-								ResetMotor()
 								SetElement("auto_drive", true)
 							else
 								SetElement("auto_drive", false)
-								local pos = Vector3.zero
-								
-								if data.JobState == "ToPickup" then
-									pos = order.TakePosition or order.PickupPosition
-								elseif data.JobState == "ToDropoff" then
-									pos = order.DropoffPosition 
+								local pos = order.TakePosition or order.PickupPosition
+								if typeof(pos) ~= "Vector3" then
+									warn("[FarmDebug][ToPickup] Invalid pickup pos:", typeof(pos), pos)
+									return
 								end
 
-								dbg(data.JobState, "Teleporting to " .. tostring(pos))
-								DismountMotor()
-                                wait()
-								TeleportCharacter(pos, Vector3.new(0, 3, 0), true, function()
-									if data.JobState == "ToPickup" then
-                                        if order.ServiceType == "Rojek" then
-								            HandleOrderInteraction(GetState("customer_order"), order)
-                                        else
-                                            if not order_ready then repeat task.wait(1) until order_ready end
-                                            HandleOrderInteraction(GetState("customer_order"), order)
-                                        end
-									elseif data.JobState == "ToDropoff" then
-										if order.ServiceType == "Rojek" then
-											ResetMotor()
-										end
-									end
-								end)
+								local pickupKey = tostring(order.OrderId) .. "_ToPickup"
+								if last_handled_key == pickupKey then
+									return
+								end
+								last_handled_key = pickupKey
+
+								if order.ServiceType == "Rojek" then
+									dbg("ToPickup", "Rojek direct pickup -> DismountMotor + SafeTeleport")
+									DismountMotor()
+									task.wait()
+									SafeTeleport(pos, Vector3.new(0, 3, 0), true, function()
+										HandleOrderInteraction(GetState("customer_order"), order)
+									end)
+								else
+									dbg("ToPickup", "Non-Rojek async tasks -> wait ready & DismountMotor + SafeTeleport")
+									task.spawn(function()
+										DismountMotor()
+										task.wait()
+										SafeTeleport(pos, Vector3.new(0, 3, 0), true, function()
+											local max_wait = 360
+											local count = 0
+											while not order_ready and GetState("auto_farm").toggle and count < max_wait do
+												count += 1
+												task.wait(1)
+											end
+											if order_ready and GetState("auto_farm").toggle then
+												HandleOrderInteraction(GetState("customer_order"), order)
+											end
+										end)
+									end)
+								end
+							end
+
+						elseif data.JobState == "ToDropoff" then
+							local order = GetState("customer_order").current_order or data.CurrentOrder
+							if not order then
+								dbg("ToDropoff", "current_order is nil")
+								return
+							end
+							GetState("customer_order").current_order = order
+							GetState("customer_order").job_state = data.JobState
+							UpdateUIState()
+
+							local mode = GetState("auto_farm").mode
+							if mode == "Slow" then
+								SetElement("auto_drive", true)
+							else
+								SetElement("auto_drive", false)
 							end
 
 						elseif data.JobState == "AtPickup" then
-							local order = GetState("customer_order").current_order
+							local order = GetState("customer_order").current_order or data.CurrentOrder
 							if not order then
 								dbg("AtPickup", "current_order is nil")
 								return
 							end
+							GetState("customer_order").current_order = order
 							GetState("customer_order").job_state = data.JobState
-							if order.ServiceType == "Rojek" then
-							    ResetMotor()
-						    end
-							HandleOrderInteraction(GetState("customer_order"), order)
+							UpdateUIState()
+							if order.ServiceType == "Rojek" or order_ready then
+								HandleOrderInteraction(GetState("customer_order"), order)
+							end
 
 						elseif data.JobState == "Cancelled" or data.JobState == "Completed" then
 							dbg(data.JobState, "Job ended -> resetting cycle")
 							GetState("customer_order").job_state = data.JobState
-                            conn:Disconnect()
+							if conn then
+								conn:Disconnect()
+							end
 							ResetCycle(0)
 						else
 							dbg("StateSync", "Unhandled JobState: " .. tostring(data.JobState))
@@ -814,12 +996,36 @@ function ToggleFarm(farmType, state)
 
 			env.maid:GiveTask(RunService.Heartbeat:Connect(function(dt)
 				timer += dt
-				if timer < env.constants.state_update then return end
-				timer = 0
+				if timer >= env.constants.state_update then
+					timer = 0
+					if cyclefinished then
+						cyclefinished = false
+						cycle()
+					end
+				end
 
-				if cyclefinished then
-					cyclefinished = false
-					cycle()
+				if GetState("auto_farm").mode == "Slow" and player:GetAttribute("AutoDrive") == true then
+					local root = GetState("character") and GetState("character").root
+					if root then
+						if not lastStuckPos then
+							lastStuckPos = root.Position
+						end
+						stuckTimer += dt
+						if stuckTimer >= 10 then
+							local movedDist = (root.Position - lastStuckPos).Magnitude
+							lastStuckPos = root.Position
+							stuckTimer = 0
+							if movedDist < 3 then
+								dbg("SlowStuck", string.format("No movement (%.2f studs in 10s), invoking ResetMotor", movedDist))
+								pcall(function()
+									storage.Remotes.PlayerAction:InvokeServer("ResetMotor", {})
+								end)
+							end
+						end
+					end
+				else
+					stuckTimer = 0
+					lastStuckPos = nil
 				end
 			end), "farmcycleLoop")
 		else
@@ -827,6 +1033,9 @@ function ToggleFarm(farmType, state)
 			env.maid:CleanTask("farmcycleLoop")
 			env.maid:CleanTask("StateSyncConn")
 			env.maid:CleanTask("OrderReadyConn")
+			env.maid:CleanTask("DialogueEventConn")
+			CancelTravel()
+			SetElement("auto_drive", false)
 			local success, errOnline = pcall(function()
 				return storage.Remotes.PlayerAction:InvokeServer("SetOnline", {Online = false})
 			end)
@@ -873,6 +1082,9 @@ function ToggleFarm(farmType, state)
 		else
 			env.maid:CleanTask("AutoDriveLoop")
 			player:SetAttribute("AutoDrive", false)
+			if GetState("character") and GetState("character").status == "Driving" then
+				GetState("character").status = "Idle"
+			end
 		end
 	elseif farmType == "DailyReward" then
 		if state then
