@@ -5,7 +5,7 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-print("V1.041")
+print("V1.045")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local VirtualInputManager = game:GetService("VirtualInputManager")
@@ -436,14 +436,16 @@ function ResetMotor()
 	DismountMotor()
 	task.wait(3)
 	SpawnMotor()
+    task.wait(1)
+    MountMotor()
 end
 
 function MountMotor()
 	local motor = FindOwnMotor()
 	if motor then
 		local seat = motor:FindFirstChild("DriverSeat")
-		if seat then
-		  motor.DriverSeat:Sit(GetState("character").humanoid)
+		if seat and seat.DriverSeat then
+		    motor.DriverSeat:Sit(GetState("character").humanoid)
 		end
 	end
 end
@@ -516,7 +518,7 @@ function ToggleFarm(farmType, state)
 						    
 							workspace.CurrentCamera.CFrame = CFrame.lookAt(workspace.CurrentCamera.CFrame.Position, root.CFrame.Position)
 							local prompt = root:FindFirstChildWhichIsA("ProximityPrompt")
-							if prompt and prompt.Name == "PickupTalk" then
+							if prompt then
 								HandleTalkPrompt(prompt)
 							else
 								dbg("RojekPickup", "PickupTalk prompt missing or wrong name: " .. tostring(prompt and prompt.Name))
@@ -703,7 +705,8 @@ function ToggleFarm(farmType, state)
 								local event = storage.Remotes.Notification.OnClientEvent:Connect(function(notifData)
 									dbg("Notification", "Msg=" .. tostring(notifData and notifData.Message))
 									if notifData and notifData.Message == "Pesanan siap diambil!" then
-										env.maid:CleanTask("OrderReadyConn")
+										event:Disconnect()
+                                        env.maid:CleanTask("OrderReadyConn")
 										order_ready = true
 										dbg("ToPickup", "order_ready = true")
 									end
@@ -716,7 +719,7 @@ function ToggleFarm(farmType, state)
 							local mode = GetState("auto_farm").mode
 							dbg(data.JobState, "Executing movement | mode=" .. tostring(mode))
 							if mode == "Slow" then
-								MountMotor()
+								ResetMotor()
 								SetElement("auto_drive", true)
 							else
 								SetElement("auto_drive", false)
@@ -759,6 +762,7 @@ function ToggleFarm(farmType, state)
 						elseif data.JobState == "Cancelled" or data.JobState == "Completed" then
 							dbg(data.JobState, "Job ended -> resetting cycle")
 							GetState("customer_order").job_state = data.JobState
+                            conn:Disconnect()
 							ResetCycle(0)
 						else
 							dbg("StateSync", "Unhandled JobState: " .. tostring(data.JobState))
