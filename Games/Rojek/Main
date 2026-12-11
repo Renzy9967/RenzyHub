@@ -5,7 +5,8 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-print("V1.05")
+local verSc = "V1.1"
+print(verSc)
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local VirtualInputManager = game:GetService("VirtualInputManager")
@@ -105,7 +106,7 @@ local env = {
 	maid = Maid.new(),
 	constants = {
         max_travel_distance = 149,
-		max_travelSpeed = 100,
+		max_travelSpeed = 140,
 		state_update = 1,
 	},
 	states = {
@@ -182,7 +183,7 @@ env.maid:GiveTask(player.CharacterAdded:Connect(function(newChar)
 end), "CharacterRespawn")
 
 local Window = Airflow:CreateWindow({
-	Name = "Simulator Rojek",
+	Name = string.format("Simulator Rojek %s", verSc),
 	LoadingSubtitle = "Renzy Hub",
 	Icon = "rbxassetid://74093118428711",
 	ToggleUIKeybind = "RightShift",
@@ -248,6 +249,29 @@ function SetElement(name, value, tone)
 	end
 end
 
+local function GetGroundY(x, z, fallbackY)
+	local filter = {}
+	local charModel = GetState("character") and GetState("character").model
+	if charModel then
+		table.insert(filter, charModel)
+	end
+	local runtimeFolder = workspace:FindFirstChild("RojekRuntime")
+	if runtimeFolder then
+		table.insert(filter, runtimeFolder)
+	end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = filter
+	params.RespectCanCollide = true
+
+	local startY = math.max((fallbackY or 0) + 25, 120)
+	local hit = workspace:Raycast(Vector3.new(x, startY, z), Vector3.new(0, -400, 0), params)
+	if hit then
+		return hit.Position.Y + 2.5
+	end
+	return fallbackY or 2.5
+end
+
 local safeTeleportQueue = 0
 
 function SafeTeleport(pos, offset, pending, callback)
@@ -285,6 +309,7 @@ function SafeTeleport(pos, offset, pending, callback)
 
 	charState = GetState("character")
 	local root = charState and charState.root
+	local hum = charState and charState.humanoid
 	if not root or not root.Parent or charState.status ~= "Idle" then
 		return
 	end
@@ -293,13 +318,19 @@ function SafeTeleport(pos, offset, pending, callback)
 	env.maid:CleanTask("SafeTeleportLoop")
 	env.maid:CleanTask("SafeTeleportBodyVel")
 
+	if hum then
+		hum.PlatformStand = false
+		hum:ChangeState(Enum.HumanoidStateType.Running)
+	end
+
 	local bodyVel = Instance.new("BodyVelocity")
 	bodyVel.Velocity = Vector3.zero
-	bodyVel.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+	bodyVel.MaxForce = Vector3.new(1e5, 1e5, 1e5)
 	bodyVel.Parent = root
 	env.maid:GiveTask(bodyVel, "SafeTeleportBodyVel")
 
-	local targetPos = pos + finalOffset
+	local groundTargetY = GetGroundY(pos.X, pos.Z, pos.Y)
+	local targetPos = Vector3.new(pos.X + finalOffset.X, math.max(pos.Y, groundTargetY) + finalOffset.Y, pos.Z + finalOffset.Z)
 	local waypoints = {}
 
 	if roadGraphModule and roadGraphModule.ComputeRouteToPosition then
@@ -317,18 +348,19 @@ function SafeTeleport(pos, offset, pending, callback)
 							end
 						end
 					end
-					table.insert(waypoints, Vector3.new(lanePoint.X, lanePoint.Y + finalOffset.Y, lanePoint.Z))
+					local safeY = GetGroundY(lanePoint.X, lanePoint.Z, lanePoint.Y) + math.max(finalOffset.Y, 0)
+					table.insert(waypoints, Vector3.new(lanePoint.X, safeY, lanePoint.Z))
 				end
 			end
 		end
 	end
 
-	if #waypoints == 0 or (waypoints[#waypoints] - targetPos).Magnitude > 1 then
+	if #waypoints == 0 or (waypoints[#waypoints] - targetPos).Magnitude > 1.5 then
 		table.insert(waypoints, targetPos)
 	end
 
 	local stepIndex = 1
-	local stepMaxDist = math.max(12, math.min(env.constants.max_travel_distance or 149, 45))
+	local maxSpeedPerSec = math.min(env.constants.max_travelSpeed or 140, 140)
 	local finished = false
 
 	local function finishTeleport(runCallback)
@@ -336,8 +368,12 @@ function SafeTeleport(pos, offset, pending, callback)
 		finished = true
 		env.maid:CleanTask("SafeTeleportLoop")
 		env.maid:CleanTask("SafeTeleportBodyVel")
-		if GetState("character") then
-			GetState("character").status = "Idle"
+		local cState = GetState("character")
+		if cState and cState.humanoid then
+			cState.humanoid.PlatformStand = false
+		end
+		if cState then
+			cState.status = "Idle"
 		end
 		if runCallback and callback then
 			task.spawn(callback)
@@ -345,7 +381,7 @@ function SafeTeleport(pos, offset, pending, callback)
 	end
 
 	local conn
-	conn = RunService.Heartbeat:Connect(function()
+	conn = RunService.Heartbeat:Connect(function(dt)
 		if finished then return end
 		local currentChar = GetState("character")
 		local currentRoot = currentChar and currentChar.root
@@ -356,31 +392,30 @@ function SafeTeleport(pos, offset, pending, callback)
 
 		local wp = waypoints[stepIndex]
 		if not wp then
-			root.CFrame = CFrame.new(targetPos)
+			currentRoot.AssemblyLinearVelocity = Vector3.zero
+			currentRoot.CFrame = CFrame.new(targetPos)
 			finishTeleport(true)
 			return
 		end
 
 		local delta = wp - currentRoot.Position
 		local dist = delta.Magnitude
-		if dist <= 3 then
-			root.CFrame = CFrame.new(wp.X, wp.Y, wp.Z)
+		local maxStepThisFrame = maxSpeedPerSec * math.min(dt, 0.1)
+
+		if dist <= 3 or dist <= maxStepThisFrame then
+			currentRoot.AssemblyLinearVelocity = Vector3.zero
+			currentRoot.CFrame = CFrame.new(wp)
 			stepIndex += 1
 			if stepIndex > #waypoints then
-				root.CFrame = CFrame.new(targetPos)
+				currentRoot.CFrame = CFrame.new(targetPos)
 				finishTeleport(true)
 			end
 			return
 		end
 
-		local nextPos
-		if dist > stepMaxDist then
-			nextPos = currentRoot.Position + delta.Unit * stepMaxDist
-		else
-			nextPos = wp
-		end
-
-		root.CFrame = CFrame.lookAt(nextPos, wp)
+		local nextPos = currentRoot.Position + delta.Unit * maxStepThisFrame
+		currentRoot.AssemblyLinearVelocity = Vector3.zero
+		currentRoot.CFrame = CFrame.lookAt(nextPos, wp)
 	end)
 
 	env.maid:GiveTask(conn, "SafeTeleportLoop")
@@ -590,6 +625,12 @@ function ToggleFarm(farmType, state)
 				local ok, err = pcall(function()
 					dbg("Interact", "Enter HandleOrderInteraction | JobState=" .. tostring(data and data.job_state) .. " | ServiceType=" .. tostring(order and order.ServiceType))
 
+					if GetState("auto_farm").mode == "Slow" then
+						dbg("SlowInteract", "Dismounting motor before handling prompt & dialog")
+						DismountMotor()
+						task.wait(0.35)
+					end
+
 					local function FindOwnerProp(folder)
 						if not folder then
 							dbg("FindProp", "Folder is nil")
@@ -660,6 +701,9 @@ function ToggleFarm(farmType, state)
 								if GetState("auto_farm").mode == "Fast" then
 									dbg("RojekPickup", "Resetting motor after picking up customer")
 									ResetMotor()
+								elseif GetState("auto_farm").mode == "Slow" then
+									task.wait(0.5)
+									MountMotor()
 								end
 							else
 								dbg("RojekPickup", "Missing customer root (" .. tostring(root) .. ") or charRoot (" .. tostring(charRoot) .. ")")
@@ -707,6 +751,11 @@ function ToggleFarm(farmType, state)
 							HandleTalkPrompt(prompt)
 						else
 							dbg("NonRojekPickup", "PickupTalk prompt missing or wrong name: " .. tostring(prompt and prompt.Name))
+						end
+
+						if GetState("auto_farm").mode == "Slow" then
+							task.wait(0.5)
+							MountMotor()
 						end
 					end
 				end)
@@ -876,6 +925,7 @@ function ToggleFarm(farmType, state)
 							local mode = GetState("auto_farm").mode
 							dbg("ToPickup", "Executing movement | mode=" .. tostring(mode))
 							if mode == "Slow" then
+								MountMotor()
 								SetElement("auto_drive", true)
 							else
 								SetElement("auto_drive", false)
@@ -895,7 +945,7 @@ function ToggleFarm(farmType, state)
 									dbg("ToPickup", "Rojek direct pickup -> DismountMotor + SafeTeleport")
 									DismountMotor()
 									task.wait()
-									SafeTeleport(pos, Vector3.new(0, 3, 0), true, function()
+									SafeTeleport(pos, Vector3.new(0, 0, 0), true, function()
 										HandleOrderInteraction(GetState("customer_order"), order)
 									end)
 								else
@@ -903,7 +953,7 @@ function ToggleFarm(farmType, state)
 									task.spawn(function()
 										DismountMotor()
 										task.wait()
-										SafeTeleport(pos, Vector3.new(0, 3, 0), true, function()
+										SafeTeleport(pos, Vector3.new(0, 0, 0), true, function()
 											local max_wait = 360
 											local count = 0
 											while not order_ready and GetState("auto_farm").toggle and count < max_wait do
@@ -930,6 +980,7 @@ function ToggleFarm(farmType, state)
 
 							local mode = GetState("auto_farm").mode
 							if mode == "Slow" then
+								MountMotor()
 								SetElement("auto_drive", true)
 							else
 								SetElement("auto_drive", false)
@@ -974,6 +1025,9 @@ function ToggleFarm(farmType, state)
 				env.maid:GiveTask(conn, "StateSyncConn")
 				SpawnMotor()
 				wait()
+				if GetState("auto_farm").mode == "Slow" then
+					MountMotor()
+				end
 				dbg("SetOnline", "Invoking SetOnline = true")
 				local success, errOnline = pcall(function()
 					return storage.Remotes.PlayerAction:InvokeServer("SetOnline", {Online = true})
@@ -1020,6 +1074,8 @@ function ToggleFarm(farmType, state)
 								pcall(function()
 									storage.Remotes.PlayerAction:InvokeServer("ResetMotor", {})
 								end)
+								task.wait(1)
+								MountMotor()
 							end
 						end
 					end
