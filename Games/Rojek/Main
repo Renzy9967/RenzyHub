@@ -5,7 +5,7 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-local verSc = "V1.11"
+local verSc = "V1.12"
 print(verSc)
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -605,10 +605,10 @@ function ToggleFarm(farmType, state)
 
 			local function HasTakeOption(dlgData)
 				if not dlgData or type(dlgData.Options) ~= "table" then
-					return true
+					return false
 				end
 				for _, opt in ipairs(dlgData.Options) do
-					if type(opt) == "table" and opt.Id == "take" then
+					if type(opt) == "table" and opt.Id == "take" or opt.Id == "board" then
 						return true
 					end
 				end
@@ -662,14 +662,15 @@ function ToggleFarm(farmType, state)
 								if event then
 									event:Disconnect()
 								end
-								env.maid:CleanTask("DialogueEventConn")
 								VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.One, false, game)
 								task.wait(0.05)
 								VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.One, false, game)
 								dbg("Dialogue", "Triggered option 1 ('take') for Id=" .. tostring(dlgData.Id))
+								env.maid:CleanTask("DialogueEventConn")
 							end
 						end)
 						env.maid:GiveTask(event, "DialogueEventConn")
+						task.wait()
 						fireproximityprompt(prompt)
 						task.delay(15, function()
 							if not handledDlg then
@@ -891,7 +892,7 @@ function ToggleFarm(farmType, state)
 								UpdateUIState()
 							end
 
-						elseif data.JobState == "ToPickup" then
+						elseif data.JobState == "ToPickup" or data.JobState == "ToDropoff" then
 							local order = GetState("customer_order").current_order or data.CurrentOrder
 							if not order then
 								dbg("ToPickup", "current_order is nil")
@@ -923,9 +924,9 @@ function ToggleFarm(farmType, state)
 							end
 
 							local mode = GetState("auto_farm").mode
-							dbg("ToPickup", "Executing movement | mode=" .. tostring(mode))
+							dbg(data.JobState, "Executing movement | mode=" .. tostring(mode))
 							if mode == "Slow" then
-								MountMotor()
+								ResetMotor()
 								SetElement("auto_drive", true)
 							else
 								SetElement("auto_drive", false)
@@ -942,48 +943,32 @@ function ToggleFarm(farmType, state)
 								last_handled_key = pickupKey
 
 								if order.ServiceType == "Rojek" then
-									dbg("ToPickup", "Rojek direct pickup -> DismountMotor + SafeTeleport")
+									dbg(data.JobState, "Rojek direct pickup -> DismountMotor + SafeTeleport")
 									DismountMotor()
 									task.wait()
 									SafeTeleport(pos, Vector3.new(0, 0, 0), true, function()
 										HandleOrderInteraction(GetState("customer_order"), order)
 									end)
 								else
-									dbg("ToPickup", "Non-Rojek async tasks -> wait ready & DismountMotor + SafeTeleport")
+									dbg(data.JobState, "Non-Rojek async tasks -> wait ready & DismountMotor + SafeTeleport")
 									task.spawn(function()
 										DismountMotor()
 										task.wait()
 										SafeTeleport(pos, Vector3.new(0, 0, 0), true, function()
-											local max_wait = 360
-											local count = 0
-											while not order_ready and GetState("auto_farm").toggle and count < max_wait do
-												count += 1
-												task.wait(1)
-											end
-											if order_ready and GetState("auto_farm").toggle then
-												HandleOrderInteraction(GetState("customer_order"), order)
+											if data.JobState == "ToPickup" then
+												local max_wait = 360
+												local count = 0
+												while not order_ready and GetState("auto_farm").toggle and count < max_wait do
+													count += 1
+													task.wait(1)
+												end
+												if order_ready and GetState("auto_farm").toggle then
+													HandleOrderInteraction(GetState("customer_order"), order)
+												end
 											end
 										end)
 									end)
 								end
-							end
-
-						elseif data.JobState == "ToDropoff" then
-							local order = GetState("customer_order").current_order or data.CurrentOrder
-							if not order then
-								dbg("ToDropoff", "current_order is nil")
-								return
-							end
-							GetState("customer_order").current_order = order
-							GetState("customer_order").job_state = data.JobState
-							UpdateUIState()
-
-							local mode = GetState("auto_farm").mode
-							if mode == "Slow" then
-								MountMotor()
-								SetElement("auto_drive", true)
-							else
-								SetElement("auto_drive", false)
 							end
 
 						elseif data.JobState == "AtPickup" then
