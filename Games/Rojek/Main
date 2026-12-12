@@ -5,7 +5,7 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-local verSc = "V1.17"
+local verSc = "V1.18"
 print(verSc)
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -753,6 +753,7 @@ function ToggleFarm(farmType, state)
 
 						local prompt = prop:FindFirstChildWhichIsA("ProximityPrompt")
 						if prompt then
+                            task.wait(1)
 							HandleTalkPrompt(prompt)
 						else
 							dbg("NonRojekPickup", "Prompt missing or wrong name: " .. tostring(prompt and prompt.Name))
@@ -983,6 +984,8 @@ function ToggleFarm(farmType, state)
 												if order_ready and GetState("auto_farm").toggle then
 													HandleOrderInteraction(GetState("customer_order"), order)
 												end
+                                            elseif data.JobState == "ToDropoff" then
+                                                ResetMotor()
 											end
 										end)
 									end)
@@ -1008,6 +1011,8 @@ function ToggleFarm(farmType, state)
 							if conn then
 								conn:Disconnect()
 							end
+                            SetElement("teleport_destination", "Base")
+                            TeleportDestination()
 							ResetCycle(0)
 						else
 							dbg("StateSync", "Unhandled JobState: " .. tostring(data.JobState))
@@ -1089,12 +1094,32 @@ function ToggleFarm(farmType, state)
 			end), "farmcycleLoop")
 		else
 			dbg("Stop", "Stopping Rojek farm and cleaning tasks")
+            local order = GetState("customer_order").current_order
 			env.maid:CleanTask("farmcycleLoop")
 			env.maid:CleanTask("StateSyncConn")
 			env.maid:CleanTask("OrderReadyConn")
 			env.maid:CleanTask("DialogueEventConn")
 			CancelTravel()
 			SetElement("auto_drive", false)
+
+            if order then
+			    local okDecline, errDecline = pcall(function()
+				storage.Remotes.PlayerAction:InvokeServer("DeclineOffer", {
+					OrderId = order.OrderId
+					})
+				end)
+				if not okDecline then
+					warn("[FarmDebug][DeclineOffer] Error: " .. tostring(errDecline))
+				end
+				Airflow:Notify({
+					Title = "Farm Toggle",
+					Content = "Farm toggled to off and canceled order.",
+					Icon = "alert-triangle",
+					Type = "Info",
+					Duration = 1,
+				})
+            end
+
 			local success, errOnline = pcall(function()
 				return storage.Remotes.PlayerAction:InvokeServer("SetOnline", {Online = false})
 			end)
@@ -1323,7 +1348,7 @@ local function InitUI()
 	codes:CreateButton({Name = "Auto Redeem All Codes", Callback = function() RedeemAllCodes() end})
 
 	local teleport = teleportTab:CreateGroupbox({Name = "Teleport", Side = "Left"})
-	teleport:CreateDropdown({
+	env.ui.teleport_destination = teleport:CreateDropdown({
 		Name = "Destination",
 		Desc = "Pick location",
 		Options = GetState("teleport").list,
