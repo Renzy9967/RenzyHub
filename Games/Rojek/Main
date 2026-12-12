@@ -5,7 +5,7 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-local verSc = "V1.161"
+local verSc = "V1.17"
 print(verSc)
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -949,12 +949,16 @@ function ToggleFarm(farmType, state)
 									warn("[FarmDebug][ToPickup] Invalid pickup pos:", typeof(pos), pos)
 									return
 								end
-
-								local pickupKey = tostring(order.OrderId) .. "_ToPickup"
+                                dbg(data.JobState, "Goal position =" .. tostring(pos))
+							
+								local pickupKey = string.format("%s_%s", tostring(order.OrderId), data.JobState)
 								if last_handled_key == pickupKey then
+                                    dbg(data.JobState, "thir order is being handled, returning.")
+							
 									return
 								end
 								last_handled_key = pickupKey
+                                dbg(data.JobState, "handled_key=" .. pickupKey)
 
 								if order.ServiceType == "Rojek" then
 									dbg(data.JobState, "Rojek direct pickup -> DismountMotor + SafeTeleport")
