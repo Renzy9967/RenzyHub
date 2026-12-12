@@ -5,7 +5,7 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-local verSc = "V1.21"
+local verSc = "V1.22"
 print(verSc)
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1437,7 +1437,11 @@ function ToggleFarm(farmType, state)
 													HandleOrderInteraction(GetState("customer_order"), order)
 												end
                                             elseif data.JobState == "ToDropoff" then
-                                                ResetMotor()
+                                                if order.ServiceType == "Rojek" then
+                                                    ResetMotor()
+                                                end
+                                          
+                                                ResetCycle(10)
 											end
 										end)
 									end)
