@@ -5,7 +5,7 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-local verSc = "V1.141"
+local verSc = "V1.15"
 print(verSc)
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -910,7 +910,7 @@ function ToggleFarm(farmType, state)
 								local event
 								event = storage.Remotes.Notification.OnClientEvent:Connect(function(notifData)
 									dbg("Dialogue", "Msg=" .. tostring(notifData and notifData.Message))
-									if notifData and notifData.Message == "Pesanan siap diambil!" then
+									if notifData and string.lower(notifData.Message):match("pesanan siap") then
 										if event then
 											event:Disconnect()
 										end
