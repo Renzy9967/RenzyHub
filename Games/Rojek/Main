@@ -5,7 +5,7 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-local verSc = "V1.2"
+local verSc = "V1.21"
 print(verSc)
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -182,7 +182,7 @@ local env = {
 			memory_autoload = nil,
 		},
 	},
-	redeem_codes = {"OJOLSUKSES", "ROJEKBALIK", "2MVISITS"},
+	redeem_codes = {"OJOLSUKSES", "ROJEKBALIK", "2MVISITS", "STORYBABEH"},
 	controllers = {},
 }
 
