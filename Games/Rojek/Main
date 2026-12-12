@@ -5,7 +5,7 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-local verSc = "V1.1"
+local verSc = "V1.11"
 print(verSc)
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -671,7 +671,7 @@ function ToggleFarm(farmType, state)
 						end)
 						env.maid:GiveTask(event, "DialogueEventConn")
 						fireproximityprompt(prompt)
-						task.delay(8, function()
+						task.delay(15, function()
 							if not handledDlg then
 								env.maid:CleanTask("DialogueEventConn")
 							end
@@ -747,10 +747,10 @@ function ToggleFarm(farmType, state)
 						end
 
 						local prompt = prop:FindFirstChildWhichIsA("ProximityPrompt")
-						if prompt and prompt.Name == "PickupTalk" then
+						if prompt then
 							HandleTalkPrompt(prompt)
 						else
-							dbg("NonRojekPickup", "PickupTalk prompt missing or wrong name: " .. tostring(prompt and prompt.Name))
+							dbg("NonRojekPickup", "Prompt missing or wrong name: " .. tostring(prompt and prompt.Name))
 						end
 
 						if GetState("auto_farm").mode == "Slow" then
