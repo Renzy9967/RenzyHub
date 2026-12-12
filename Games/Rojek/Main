@@ -5,7 +5,7 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-local verSc = "V1.15"
+local verSc = "V1.16"
 print(verSc)
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -552,9 +552,9 @@ end
 
 function ResetMotor()
 	DismountMotor()
-	task.wait(3)
+	task.wait(0.5)
 	SpawnMotor()
-    task.wait(1)
+    task.wait(0.5)
     MountMotor()
 end
 
@@ -605,14 +605,14 @@ function ToggleFarm(farmType, state)
 
 			local function HasTakeOption(dlgData)
 				if not dlgData or type(dlgData.Options) ~= "table" then
-					return false
+					return nil
 				end
 				for _, opt in ipairs(dlgData.Options) do
 					if type(opt) == "table" and opt.Id == "take" or opt.Id == "board" then
-						return true
+						return opt.Id
 					end
 				end
-				return false
+				return nil
 			end
 
 			local function HandleOrderInteraction(data, order)
@@ -654,17 +654,21 @@ function ToggleFarm(farmType, state)
 						dbg("TalkPrompt", "Connecting Dialogue.OnClientEvent & firing prompt: " .. prompt:GetFullName())
 						local handledDlg = false
 						local event
+                        
 						event = storage.Remotes.Dialogue.OnClientEvent:Connect(function(dlgData)
 							if handledDlg then return end
 							dbg("Dialogue", "Received Id=" .. tostring(dlgData and dlgData.Id))
-							if dlgData and dlgData.Id ~= nil and HasTakeOption(dlgData) then
+                            local option = HasTakeOption(dlgData)
+							if dlgData and dlgData.Id ~= nil and option ~= nil then
 								handledDlg = true
 								if event then
 									event:Disconnect()
 								end
+                                task.wait(0.5)
 								VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.One, false, game)
 								task.wait(0.05)
 								VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.One, false, game)
+                                storage.Remotes.Dialogue:FireServer("Choose", dlgData.Id, option)
 								dbg("Dialogue", "Triggered option 1 ('take') for Id=" .. tostring(dlgData.Id))
 							end
 						end)
