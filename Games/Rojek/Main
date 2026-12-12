@@ -5,7 +5,7 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-local verSc = "V1.16"
+local verSc = "V1.161"
 print(verSc)
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -939,7 +939,12 @@ function ToggleFarm(farmType, state)
 								SetElement("auto_drive", true)
 							else
 								SetElement("auto_drive", false)
-								local pos = data.JobState == "ToPickup" and (order.TakePosition or order.PickupPosition) or data.JobState == "ToDropoff" and order.DropoffPosition
+								local pos = nil
+                                if data.JobState == "ToPickup" then
+                                    pos = order.TakePosition or order.PickupPosition
+                                elseif data.JobState == "ToDropoff" then
+                                    pos = order.DropoffPosition
+                                end
 								if typeof(pos) ~= "Vector3" then
 									warn("[FarmDebug][ToPickup] Invalid pickup pos:", typeof(pos), pos)
 									return
