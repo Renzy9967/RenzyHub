@@ -666,15 +666,15 @@ function ToggleFarm(farmType, state)
 								task.wait(0.05)
 								VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.One, false, game)
 								dbg("Dialogue", "Triggered option 1 ('take') for Id=" .. tostring(dlgData.Id))
-								env.maid:CleanTask("DialogueEventConn")
 							end
 						end)
-						env.maid:GiveTask(event, "DialogueEventConn")
-						task.wait()
+						
 						fireproximityprompt(prompt)
 						task.delay(15, function()
 							if not handledDlg then
-								env.maid:CleanTask("DialogueEventConn")
+								if event then
+									event:Disconnect()
+								end
 							end
 						end)
 					end
@@ -906,7 +906,6 @@ function ToggleFarm(farmType, state)
 								order_ready = true
 							elseif data.JobState == "ToPickup" and not order_ready and not picking_up then
 								picking_up = true
-								env.maid:CleanTask("OrderReadyConn")
 								dbg("ToPickup", "Waiting for 'Pesanan siap diambil!' notification")
 								local event
 								event = storage.Remotes.Notification.OnClientEvent:Connect(function(notifData)
@@ -915,12 +914,18 @@ function ToggleFarm(farmType, state)
 										if event then
 											event:Disconnect()
 										end
-										env.maid:CleanTask("OrderReadyConn")
 										order_ready = true
 										dbg("ToPickup", "order_ready = true")
 									end
 								end)
-								env.maid:GiveTask(event, "OrderReadyConn")
+								
+						        task.delay(360, function()
+							        if not order_ready then
+								        if event then
+									        event:Disconnect()
+								        end
+							        end
+						        end)
 							end
 
 							local mode = GetState("auto_farm").mode
