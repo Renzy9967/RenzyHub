@@ -5,12 +5,13 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-local verSc = "V1.18"
+local verSc = "V1.2"
 print(verSc)
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
 
 local Airflow = loadstring(game:HttpGet("https://raw.githubusercontent.com/bobloscript/Robly_Airflow/refs/heads/main/Source.luau"))()
 getgenv().__Airflow = Airflow
@@ -99,6 +100,7 @@ local characterModel = player.Character or player.CharacterAdded:Wait()
 
 local env = {
 	ui = {},
+	config_elements = {},
 	signals = {
 		OnStateChanged = Signal.new(),
 		StateSync = Signal.new()
@@ -168,6 +170,16 @@ local env = {
 			auto_toggles = {
 				order = false,
 			},
+		},
+		config = {
+			folder = "RenzyHubRojek",
+			configs_dir = "RenzyHubRojek/configs",
+			autoload_file = "RenzyHubRojek/autoload.json",
+			selected = "default",
+			input_name = "default",
+			auto_load = false,
+			memory_configs = {},
+			memory_autoload = nil,
 		},
 	},
 	redeem_codes = {"OJOLSUKSES", "ROJEKBALIK", "2MVISITS"},
@@ -246,6 +258,446 @@ function SetElement(name, value, tone)
 		if tone then
 			element:SetTone(tone)
 		end
+	end
+end
+
+-- CONFIG SYSTEM (EXECUTOR FILE API + FLAGS)
+
+local isApplyingConfig = false
+
+local function HasFileAPI()
+	return type(writefile) == "function"
+		and type(readfile) == "function"
+		and type(isfolder) == "function"
+		and type(makefolder) == "function"
+		and type(isfile) == "function"
+end
+
+local function EnsureConfigDirs()
+	local cfgState = GetState("config")
+	if not cfgState or not HasFileAPI() then return false end
+	pcall(function()
+		if not isfolder(cfgState.folder) then
+			makefolder(cfgState.folder)
+		end
+		if not isfolder(cfgState.configs_dir) then
+			makefolder(cfgState.configs_dir)
+		end
+	end)
+	return true
+end
+
+local function SanitizeConfigName(name)
+	if type(name) ~= "string" then return "default" end
+	local cleaned = name:gsub("[%c<>:\"/\\|%?%*]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if cleaned == "" then
+		return "default"
+	end
+	return cleaned
+end
+
+local function GetConfigFilePath(name)
+	local cfgState = GetState("config")
+	local safeName = SanitizeConfigName(name)
+	return string.format("%s/%s.json", cfgState.configs_dir, safeName), safeName
+end
+
+local function ListSavedConfigs()
+	local cfgState = GetState("config")
+	local names = {}
+	local seen = {}
+
+	local function addName(n)
+		local clean = SanitizeConfigName(n)
+		if clean ~= "" and not seen[clean] then
+			seen[clean] = true
+			table.insert(names, clean)
+		end
+	end
+
+	if cfgState and cfgState.memory_configs then
+		for k in pairs(cfgState.memory_configs) do
+			addName(k)
+		end
+	end
+
+	if EnsureConfigDirs() and type(listfiles) == "function" then
+		local ok, files = pcall(listfiles, cfgState.configs_dir)
+		if ok and type(files) == "table" then
+			for _, filePath in ipairs(files) do
+				local fileName = tostring(filePath):match("([^/\\]+)%.json$")
+				if fileName then
+					addName(fileName)
+				end
+			end
+		end
+	end
+
+	table.sort(names)
+	if #names == 0 then
+		table.insert(names, "default")
+	end
+	return names
+end
+
+local function RegisterConfigFlag(flagName, element, getter)
+	if not flagName or type(flagName) ~= "string" then return end
+	env.config_elements[flagName] = {
+		element = element,
+		getter = getter,
+	}
+end
+
+local function CollectConfigPayload()
+	local orderState = GetState("customer_order")
+	local farmState = GetState("auto_farm")
+	local tpState = GetState("teleport")
+	local rewardsState = GetState("rewards")
+
+	local flagsData = {}
+	for flagName, entry in pairs(env.config_elements) do
+		local val = nil
+		if type(entry.getter) == "function" then
+			local ok, gVal = pcall(entry.getter)
+			if ok then
+				val = gVal
+			end
+		elseif entry.element and type(entry.element.Get) == "function" then
+			local ok, eVal = pcall(entry.element.Get, entry.element)
+			if ok then
+				val = eVal
+			end
+		end
+		if val ~= nil then
+			flagsData[flagName] = val
+		end
+	end
+
+	local rojekSubtypes = {}
+	if farmState and farmState.settings and type(farmState.settings.rojek_subtypes) == "table" then
+		for k, v in pairs(farmState.settings.rojek_subtypes) do
+			rojekSubtypes[k] = v
+		end
+	end
+
+	return {
+		flags = flagsData,
+		states = {
+			customer_order_config = orderState and orderState.config and {
+				min_reward = orderState.config.min_reward,
+				max_pickup_distance = orderState.config.max_pickup_distance,
+				min_delivery_distance = orderState.config.min_delivery_distance,
+				max_delivery_distance = orderState.config.max_delivery_distance,
+				premium_only = orderState.config.premium_only,
+			} or {},
+			auto_farm = farmState and {
+				mode = farmState.mode,
+				service_type = farmState.settings and farmState.settings.service_type,
+				farm_type = farmState.settings and farmState.settings.farm_type,
+				rojek_subtypes = rojekSubtypes,
+			} or {},
+			teleport_picked = tpState and tpState.picked or "None",
+			rewards_auto_toggles = rewardsState and rewardsState.auto_toggles and {
+				claim = rewardsState.auto_toggles.claim,
+				parcel = rewardsState.auto_toggles.parcel,
+			} or {},
+		},
+	}
+end
+
+local function ApplyConfigPayload(payload)
+	if type(payload) ~= "table" then return end
+	isApplyingConfig = true
+
+	local ok = pcall(function()
+		local orderState = GetState("customer_order")
+		local farmState = GetState("auto_farm")
+		local tpState = GetState("teleport")
+		local rewardsState = GetState("rewards")
+
+		local st = payload.states
+		if type(st) == "table" then
+			if type(st.customer_order_config) == "table" and orderState and orderState.config then
+				for k, v in pairs(st.customer_order_config) do
+					if v ~= nil then
+						orderState.config[k] = v
+					end
+				end
+			end
+			if type(st.auto_farm) == "table" and farmState then
+				if st.auto_farm.mode ~= nil then
+					farmState.mode = st.auto_farm.mode
+				end
+				if farmState.settings then
+					if st.auto_farm.service_type ~= nil then
+						farmState.settings.service_type = st.auto_farm.service_type
+					end
+					if st.auto_farm.farm_type ~= nil then
+						farmState.settings.farm_type = st.auto_farm.farm_type
+					end
+					if type(st.auto_farm.rojek_subtypes) == "table" and type(farmState.settings.rojek_subtypes) == "table" then
+						for k, v in pairs(st.auto_farm.rojek_subtypes) do
+							farmState.settings.rojek_subtypes[k] = v
+						end
+					end
+				end
+			end
+			if st.teleport_picked ~= nil and tpState then
+				tpState.picked = st.teleport_picked
+			end
+			if type(st.rewards_auto_toggles) == "table" and rewardsState and rewardsState.auto_toggles then
+				for k, v in pairs(st.rewards_auto_toggles) do
+					if v ~= nil then
+						rewardsState.auto_toggles[k] = v
+					end
+				end
+			end
+		end
+
+		local flagsData = payload.flags
+		if type(flagsData) == "table" then
+			for flagName, val in pairs(flagsData) do
+				local entry = env.config_elements[flagName]
+				if entry and entry.element and type(entry.element.Set) == "function" then
+					pcall(function()
+						entry.element:Set(val)
+					end)
+				end
+			end
+		end
+	end)
+
+	isApplyingConfig = false
+	if not ok then
+		warn("[Config] Failed applying config payload")
+	end
+end
+
+local function SaveAutoLoadPreference(enabled, configName)
+	local cfgState = GetState("config")
+	if not cfgState then return end
+	local cleanName = SanitizeConfigName(configName or cfgState.selected or cfgState.input_name or "default")
+	cfgState.auto_load = enabled and true or false
+	cfgState.selected = cleanName
+
+	local autoData = {
+		enabled = cfgState.auto_load,
+		name = cleanName,
+	}
+	cfgState.memory_autoload = autoData
+
+	if EnsureConfigDirs() then
+		pcall(writefile, cfgState.autoload_file, HttpService:JSONEncode(autoData))
+	end
+end
+
+local function ReadAutoLoadPreference()
+	local cfgState = GetState("config")
+	if not cfgState then return nil end
+
+	if EnsureConfigDirs() and isfile(cfgState.autoload_file) then
+		local okRead, raw = pcall(readfile, cfgState.autoload_file)
+		if okRead and type(raw) == "string" and raw ~= "" then
+			local okDec, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+			if okDec and type(decoded) == "table" then
+				cfgState.memory_autoload = decoded
+				return decoded
+			end
+		end
+	end
+
+	return cfgState.memory_autoload
+end
+
+local function WriteConfigData(safeName, payload)
+	local cfgState = GetState("config")
+	if not cfgState then return false end
+	local filePath = GetConfigFilePath(safeName)
+	cfgState.memory_configs[safeName] = payload
+	local encoded = HttpService:JSONEncode(payload)
+	if EnsureConfigDirs() then
+		local ok = pcall(writefile, filePath, encoded)
+		if not ok then
+			warn("[Config] Failed writefile:", filePath)
+			return false
+		end
+	end
+	return true
+end
+
+function AutoSaveCurrentConfig()
+	if isApplyingConfig then return end
+	local cfgState = GetState("config")
+	if not cfgState then return end
+	local safeName = SanitizeConfigName(cfgState.selected or cfgState.input_name or "default")
+	cfgState.selected = safeName
+	local payload = CollectConfigPayload()
+	WriteConfigData(safeName, payload)
+	if cfgState.auto_load then
+		SaveAutoLoadPreference(true, safeName)
+	end
+end
+
+function SaveConfig(name)
+	local cfgState = GetState("config")
+	if not cfgState then return false end
+
+	local _, safeName = GetConfigFilePath(name or cfgState.input_name or cfgState.selected or "default")
+	local payload = CollectConfigPayload()
+	cfgState.selected = safeName
+	cfgState.input_name = safeName
+
+	if not WriteConfigData(safeName, payload) then
+		return false
+	end
+
+	if cfgState.auto_load then
+		SaveAutoLoadPreference(true, safeName)
+	end
+
+	if env.ui.config_dropdown and env.ui.config_dropdown.SetOptions then
+		pcall(function()
+			env.ui.config_dropdown:SetOptions(ListSavedConfigs())
+			env.ui.config_dropdown:Set(safeName)
+		end)
+	end
+
+	Airflow:Notify({
+		Title = "Config Saved",
+		Content = "Saved config: " .. safeName,
+		Icon = "check",
+		Type = "Success",
+		Duration = 1.5,
+	})
+	return true
+end
+
+function LoadConfig(name, silent)
+	local cfgState = GetState("config")
+	if not cfgState then return false end
+
+	local filePath, safeName = GetConfigFilePath(name or cfgState.selected or cfgState.input_name or "default")
+	local payload = nil
+
+	if EnsureConfigDirs() and isfile(filePath) then
+		local okRead, raw = pcall(readfile, filePath)
+		if okRead and type(raw) == "string" and raw ~= "" then
+			local okDec, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+			if okDec and type(decoded) == "table" then
+				payload = decoded
+				cfgState.memory_configs[safeName] = payload
+			end
+		end
+	end
+
+	if not payload and cfgState.memory_configs[safeName] then
+		payload = cfgState.memory_configs[safeName]
+	end
+
+	if not payload then
+		if not silent then
+			Airflow:Notify({
+				Title = "Config Error",
+				Content = "Config not found: " .. safeName,
+				Icon = "alert-triangle",
+				Type = "Error",
+				Duration = 1.5,
+			})
+		end
+		return false
+	end
+
+	cfgState.selected = safeName
+	cfgState.input_name = safeName
+	ApplyConfigPayload(payload)
+
+	if not silent then
+		Airflow:Notify({
+			Title = "Config Loaded",
+			Content = "Loaded config: " .. safeName,
+			Icon = "check",
+			Type = "Success",
+			Duration = 1.5,
+		})
+	end
+	return true
+end
+
+function DeleteConfig(name)
+	local cfgState = GetState("config")
+	if not cfgState then return false end
+
+	local filePath, safeName = GetConfigFilePath(name or cfgState.selected or cfgState.input_name or "default")
+	cfgState.memory_configs[safeName] = nil
+
+	if EnsureConfigDirs() and isfile(filePath) and type(delfile) == "function" then
+		pcall(delfile, filePath)
+	end
+
+	local remaining = ListSavedConfigs()
+	local nextName = remaining[1] or "default"
+	cfgState.selected = nextName
+	cfgState.input_name = nextName
+
+	if cfgState.auto_load and ReadAutoLoadPreference() and ReadAutoLoadPreference().name == safeName then
+		SaveAutoLoadPreference(false, nextName)
+		if env.ui.config_autoload_toggle and env.ui.config_autoload_toggle.Set then
+			pcall(function()
+				env.ui.config_autoload_toggle:Set(false)
+			end)
+		end
+	end
+
+	if env.ui.config_dropdown and env.ui.config_dropdown.SetOptions then
+		pcall(function()
+			env.ui.config_dropdown:SetOptions(remaining)
+			env.ui.config_dropdown:Set(nextName)
+		end)
+	end
+	if env.ui.config_name_input and env.ui.config_name_input.Set then
+		pcall(function()
+			env.ui.config_name_input:Set(nextName)
+		end)
+	end
+
+	Airflow:Notify({
+		Title = "Config Deleted",
+		Content = "Deleted config: " .. safeName,
+		Icon = "check",
+		Type = "Success",
+		Duration = 1.5,
+	})
+	return true
+end
+
+local function InitAutoLoad()
+	local cfgState = GetState("config")
+	if not cfgState then return end
+	local autoData = ReadAutoLoadPreference()
+	if type(autoData) == "table" and autoData.enabled and type(autoData.name) == "string" and autoData.name ~= "" then
+		local cleanName = SanitizeConfigName(autoData.name)
+		cfgState.auto_load = true
+		cfgState.selected = cleanName
+		cfgState.input_name = cleanName
+		if env.ui.config_autoload_toggle and env.ui.config_autoload_toggle.Set then
+			pcall(function()
+				env.ui.config_autoload_toggle:Set(true)
+			end)
+		end
+		if env.ui.config_name_input and env.ui.config_name_input.Set then
+			pcall(function()
+				env.ui.config_name_input:Set(cleanName)
+			end)
+		end
+		if env.ui.config_dropdown and env.ui.config_dropdown.SetOptions then
+			pcall(function()
+				env.ui.config_dropdown:SetOptions(ListSavedConfigs())
+				env.ui.config_dropdown:Set(cleanName)
+			end)
+		end
+		task.defer(function()
+			LoadConfig(cleanName, true)
+		end)
 	end
 end
 
@@ -936,7 +1388,7 @@ function ToggleFarm(farmType, state)
 							local mode = GetState("auto_farm").mode
 							dbg(data.JobState, "Executing movement | mode=" .. tostring(mode))
 							if mode == "Slow" then
-								ResetMotor()
+								MountMotor()
 								SetElement("auto_drive", true)
 							else
 								SetElement("auto_drive", false)
@@ -1197,7 +1649,7 @@ end)
 local function InitUI()
 	local order = farmTab:CreateGroupbox({Name = "Order Config"})
 	order:CreateDivider({Name = "Config Farm"})
-	order:CreateSlider({
+	local minRewardSlider = order:CreateSlider({
 		Name = "Min Reward",
 		Desc = "Minimum order reward (Rp)",
 		Range = { 1, 1000000 },
@@ -1207,9 +1659,14 @@ local function InitUI()
 		Flag = "MinReward",
 		Callback = function(Value)
 			GetState("customer_order").config.min_reward = Value
+			AutoSaveCurrentConfig()
 		end,
 	})
-	order:CreateSlider({
+	RegisterConfigFlag("MinReward", minRewardSlider, function()
+		return GetState("customer_order").config.min_reward
+	end)
+
+	local maxPickupSlider = order:CreateSlider({
 		Name = "Max Pickup Distance",
 		Desc = "Maximum driver to order pickup distance | 0km - 10.000km",
 		Range = { 0, GetState("customer_order").config.max_pickup_distance },
@@ -1219,9 +1676,14 @@ local function InitUI()
 		Flag = "MaxPickupOrderDistance",
 		Callback = function(Value)
 			GetState("customer_order").config.max_pickup_distance = Value
+			AutoSaveCurrentConfig()
 		end,
 	})
-	order:CreateSlider({
+	RegisterConfigFlag("MaxPickupOrderDistance", maxPickupSlider, function()
+		return GetState("customer_order").config.max_pickup_distance
+	end)
+
+	local minDeliverySlider = order:CreateSlider({
 		Name = "Min Delivery Distance",
 		Desc = "Minimum delivery distance | 0km - 100.000km",
 		Range = { 0, GetState("customer_order").config.max_delivery_distance },
@@ -1231,9 +1693,14 @@ local function InitUI()
 		Flag = "MainDeliveryDistance",
 		Callback = function(Value)
 			GetState("customer_order").config.min_delivery_distance = Value
+			AutoSaveCurrentConfig()
 		end,
 	})
-	order:CreateSlider({
+	RegisterConfigFlag("MinDeliveryDistance", minDeliverySlider, function()
+		return GetState("customer_order").config.min_delivery_distance
+	end)
+
+	local maxDeliverySlider = order:CreateSlider({
 		Name = "Max Delivery Distance",
 		Desc = "Maximum delivery distance | 0km - 100.000km",
 		Range = { 0, GetState("customer_order").config.max_delivery_distance },
@@ -1243,16 +1710,27 @@ local function InitUI()
 		Flag = "MainDeliveryDistance",
 		Callback = function(Value)
 			GetState("customer_order").config.max_delivery_distance = Value
+			AutoSaveCurrentConfig()
 		end,
 	})
-	order:CreateToggle({
+	RegisterConfigFlag("MaxDeliveryDistance", maxDeliverySlider, function()
+		return GetState("customer_order").config.max_delivery_distance
+	end)
+
+	local premiumToggle = order:CreateToggle({
 		Name = "Premium Only",
 		Desc = "Only accept golden/premium customer",
 		CurrentValue = false,
+		Flag = "PremiumOnly",
 		Callback = function(val)
 			GetState("customer_order").config.premium_only = val
+			AutoSaveCurrentConfig()
 		end
 	})
+	RegisterConfigFlag("PremiumOnly", premiumToggle, function()
+		return GetState("customer_order").config.premium_only
+	end)
+
 	order:CreateDivider({Name = "Toggle Farm"})
 	local isUpdatingToggles = false
 	local slowToggle
@@ -1310,7 +1788,7 @@ local function InitUI()
 
 	local spawn = vehicleTab:CreateGroupbox({Name = "Spawn Motor", Side = "Left"})
 	spawn:CreateButton({Name = "Spawn In Front", Callback = function() SpawnMotor() end})
-    spawn:CreateButton({Name = "Mount Moto", Callback = function() MountMotor() end})
+    spawn:CreateButton({Name = "Mount Motor", Callback = function() MountMotor() end})
 	spawn:CreateButton({Name = "Reset Motor", Callback = function() ResetMotor() end})
 
 	local motorService = vehicleTab:CreateGroupbox({Name = "Service Motor", Side = "Left"})
@@ -1327,22 +1805,36 @@ local function InitUI()
 
 	local parcel = rewardsTab:CreateGroupbox({Name = "Auto Claim Parcel", Side = "Left"})
 	env.ui.parcelstatus = parcel:CreateStatus({Name = "Parcel Status: Hasn't spawn yet", Style = "Dot", Tone = "Error"})
-	parcel:CreateToggle({
+	local parcelToggle = parcel:CreateToggle({
 		Name = "Auto Claim",
 		Desc = "Auto travel to bonus parcel",
 		CurrentValue = false,
 		Flag = "autoparcel",
-		Callback = function(val) ToggleFarm("Parcel", val) end
+		Callback = function(val)
+			GetState("rewards").auto_toggles.parcel = val
+			AutoSaveCurrentConfig()
+			ToggleFarm("Parcel", val)
+		end
 	})
+	RegisterConfigFlag("autoparcel", parcelToggle, function()
+		return GetState("rewards").auto_toggles.parcel
+	end)
 
 	local daily = rewardsTab:CreateGroupbox({Name = "Daily Rewards", Side = "Left"})
-	daily:CreateToggle({
+	local dailyToggle = daily:CreateToggle({
 		Name = "Auto Claim",
 		Desc = "Auto claim daily reward",
 		CurrentValue = false,
 		Flag = "autodreward",
-		Callback = function(val) ToggleFarm("DailyReward", val) end
+		Callback = function(val)
+			GetState("rewards").auto_toggles.claim = val
+			AutoSaveCurrentConfig()
+			ToggleFarm("DailyReward", val)
+		end
 	})
+	RegisterConfigFlag("autodreward", dailyToggle, function()
+		return GetState("rewards").auto_toggles.claim
+	end)
 
 	local codes = rewardsTab:CreateGroupbox({Name = "Redeem Codes", Side = "Right"})
 	codes:CreateButton({Name = "Auto Redeem All Codes", Callback = function() RedeemAllCodes() end})
@@ -1357,9 +1849,101 @@ local function InitUI()
 		Flag = "tploc",
 		Callback = function(option)
 			GetState("teleport").picked = option
+			AutoSaveCurrentConfig()
 		end,
 	})
+	RegisterConfigFlag("tploc", env.ui.teleport_destination, function()
+		return GetState("teleport").picked
+	end)
 	teleport:CreateButton({Name = "Teleport", Callback = function() TeleportDestination() end})
+
+	local configBox = settingsTab:CreateGroupbox({Name = "Config", Side = "Left"})
+	local initialConfigs = ListSavedConfigs()
+	local cfgState = GetState("config")
+
+	env.ui.config_dropdown = configBox:CreateDropdown({
+		Name = "Select Config",
+		Desc = "Choose a saved config",
+		Options = initialConfigs,
+		CurrentOption = cfgState.selected or initialConfigs[1] or "default",
+		MultipleOptions = false,
+		Flag = "ConfigList",
+		Callback = function(option)
+			local chosen = typeof(option) == "table" and option[1] or option
+			if chosen and tostring(chosen) ~= "" then
+				local clean = SanitizeConfigName(tostring(chosen))
+				cfgState.selected = clean
+				cfgState.input_name = clean
+				if env.ui.config_name_input and env.ui.config_name_input.Set then
+					pcall(function()
+						env.ui.config_name_input:Set(clean)
+					end)
+				end
+				if cfgState.auto_load then
+					SaveAutoLoadPreference(true, clean)
+				end
+			end
+		end,
+	})
+
+	if configBox.CreateInput then
+		env.ui.config_name_input = configBox:CreateInput({
+			Name = "Config Name",
+			Desc = "Enter config name",
+			CurrentValue = cfgState.input_name or "default",
+			PlaceholderText = "default",
+			Flag = "ConfigName",
+			Callback = function(text)
+				if type(text) == "string" and text:gsub("%s+", "") ~= "" then
+					cfgState.input_name = SanitizeConfigName(text)
+				end
+			end,
+		})
+	end
+
+	configBox:CreateButton({
+		Name = "Save Config",
+		Callback = function()
+			SaveConfig(cfgState.input_name or cfgState.selected or "default")
+		end,
+	})
+
+	configBox:CreateButton({
+		Name = "Load Config",
+		Callback = function()
+			LoadConfig(cfgState.selected or cfgState.input_name or "default", false)
+		end,
+	})
+
+	configBox:CreateButton({
+		Name = "Delete Config",
+		Callback = function()
+			DeleteConfig(cfgState.selected or cfgState.input_name or "default")
+		end,
+	})
+
+	configBox:CreateButton({
+		Name = "Refresh Configs",
+		Callback = function()
+			if env.ui.config_dropdown and env.ui.config_dropdown.SetOptions then
+				pcall(function()
+					env.ui.config_dropdown:SetOptions(ListSavedConfigs())
+				end)
+			end
+		end,
+	})
+
+	env.ui.config_autoload_toggle = configBox:CreateToggle({
+		Name = "Auto Load",
+		Desc = "Automatically load config when window starts",
+		CurrentValue = cfgState.auto_load or false,
+		Flag = "AutoLoadConfig",
+		Callback = function(val)
+			SaveAutoLoadPreference(val, cfgState.selected or cfgState.input_name or "default")
+		end,
+	})
+
+	InitAutoLoad()
 end
 
 InitUI()
