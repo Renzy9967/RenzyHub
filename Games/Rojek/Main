@@ -5,7 +5,7 @@ TODO:
 	- next: Debug Farming, add current order UI statuses, servicetype ("Rojek", "RoBox")
 ]]
 
-local verSc = "V1.22"
+local verSc = "V1.23"
 print(verSc)
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1405,8 +1405,8 @@ function ToggleFarm(farmType, state)
                                 dbg(data.JobState, "Goal position =" .. tostring(pos))
 							
 								local pickupKey = string.format("%s_%s", tostring(order.OrderId), data.JobState)
-								if last_handled_key == pickupKey then
-                                    dbg(data.JobState, "thir order is being handled, returning.")
+								if last_handled_key == pickupKey and order.ServiceType ~= "Romart" then
+                                    dbg(data.JobState, "this order is being handled, returning.")
 							
 									return
 								end
@@ -1439,6 +1439,8 @@ function ToggleFarm(farmType, state)
                                             elseif data.JobState == "ToDropoff" then
                                                 if order.ServiceType == "Rojek" then
                                                     ResetMotor()
+                                                elseif order.ServiceType == "Romart" and order.TraitId == "Rombongan" then
+                                                    SafeTeleport(order.TakePosition, Vector3.new(0, 0, 0), true, function() print("take pos") SafeTeleport(order.PickupPositon, Vector3.new(0, 0, 0), true) print("pickup position") end)
                                                 end
                                           
                                                 ResetCycle(10)
