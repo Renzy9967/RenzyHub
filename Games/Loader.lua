@@ -84,7 +84,18 @@ if success then
     Duration = 3
   })
   
-  ScriptFunc()
+  success, msg = pcall(ScriptFunc())
+  if not success then
+    game.StarterGui:SetCore("SendNotification", {
+      Title = "Renzy Hub Loader",
+      Text = "Script Error: " .. msg,
+      Duration = 3
+    })
+  end
 else
-  warn(msg)
+  game.StarterGui:SetCore("SendNotification", {
+    Title = "Renzy Hub Loader",
+    Text = "Loadstring Error: " .. msg,
+    Duration = 3
+  })
 end
